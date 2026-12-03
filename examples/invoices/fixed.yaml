@@ -1,0 +1,15 @@
+database: postgres://postgres:postgres@127.0.0.1:54320/invoices
+
+app:
+  command: [node, server.ts, fixed]
+  env:
+    DATABASE_URL: "{{database}}"
+  ready: http://127.0.0.1:8001/
+
+action:
+  request:
+    method: POST
+    url: http://127.0.0.1:8001/webhooks/payments
+    headers:
+      Content-Type: application/json
+    body: '{"id": "event_1", "invoiceId": "invoice_1"}'

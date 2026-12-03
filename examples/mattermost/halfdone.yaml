@@ -1,0 +1,28 @@
+database: postgres://postgres:postgres@127.0.0.1:54320/mattermost
+
+app:
+  command:
+    - docker
+    - run
+    - --rm
+    - --name=halfdone-mattermost
+    - --publish=127.0.0.1:8065:8065
+    - --env=MM_SQLSETTINGS_DRIVERNAME=postgres
+    - --env=MM_SQLSETTINGS_DATASOURCE=postgres://postgres:postgres@host.docker.internal:6543/mattermost?sslmode=disable
+    - --env=MM_PLUGINSETTINGS_ENABLE=false
+    - --env=MM_JOBSETTINGS_RUNJOBS=false
+    - --env=MM_JOBSETTINGS_RUNSCHEDULER=false
+    - mattermost/mattermost-team-edition:12.1.1
+  kill: [docker, kill, halfdone-mattermost]
+  ready: http://127.0.0.1:8065/api/v4/system/ping
+
+action:
+  request:
+    method: POST
+    url: http://127.0.0.1:8065/api/v4/teams
+    headers:
+      Authorization: Bearer ${MATTERMOST_TOKEN}
+    body: '{"name": "rocket", "display_name": "Rocket", "type": "O"}'
+
+settle: 1s
+timeout: 2m

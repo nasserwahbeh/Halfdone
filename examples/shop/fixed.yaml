@@ -1,0 +1,24 @@
+database: postgres://postgres:postgres@127.0.0.1:54320/shop
+
+app:
+  command: [python, server.py, fixed]
+  env:
+    DATABASE_URL: "{{database}}"
+    PAYMENTS_URL: "{{outside}}"
+  ready: http://127.0.0.1:8000/health
+
+action:
+  request:
+    method: POST
+    url: http://127.0.0.1:8000/orders
+    headers:
+      Content-Type: application/json
+    body: '{"checkout_id": "6f1c1c5e-9a35-4a0e-8d5e-2f0f6f0b7c11", "product": "lamp", "quantity": 2}'
+
+outside:
+  listen: 127.0.0.1:9000
+  replies:
+    - method: POST
+      path: /charges
+      status: 201
+      body: '{"id": "charge_1"}'

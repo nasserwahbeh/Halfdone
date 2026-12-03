@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{.Verdict}} – halfdone</title>
+<style>{{.Style}}</style>
+</head>
+<body>
+<main>
+    <header>
+        <p class="action">{{.Action}}</p>
+        <h1>{{.Verdict}}</h1>
+        <p class="answer">Undisturbed, the app answers <code>{{.Answer}}</code></p>
+    </header>
+
+    <fieldset>
+        <legend>Pull the plug after</legend>
+
+        {{range .Steps}}
+        <section class="step {{.Outcome}}">
+            <label>
+                <input type="radio" name="step" {{if .IsSelected}}checked{{end}}>
+                <span class="node" aria-hidden="true"></span>
+                <span class="summary">
+                    <code>{{.Summary}}</code>
+                    {{if .OtherCount}}<small>and {{.OtherCount}} more in the same transaction</small>{{end}}
+                    {{if .IsOutside}}<small>call to another service</small>{{end}}
+                </span>
+                <span class="outcome">{{.Label}}</span>
+            </label>
+
+            <div class="aftermath">
+                <div>
+                    {{if .Statements}}
+                    <ol class="statements">
+                        {{range .Statements}}<li><pre>{{.}}</pre></li>{{end}}
+                    </ol>
+                    {{end}}
+
+                    <p class="cut">This step had happened, but the app was killed before it heard back.</p>
+
+                    <p>{{.Aftermath}}</p>
+
+                    {{if .Problems}}
+                    <ul class="problems">
+                        {{range .Problems}}<li>{{.}}</li>{{end}}
+                    </ul>
+                    {{end}}
+
+                    {{range .Rows}}
+                    <div class="rows" tabindex="0" role="region" aria-label="Rows in {{.Table}}">
+                        <table>
+                            <caption>{{.Table}}</caption>
+                            <thead>
+                                <tr><th></th>{{range .Columns}}<th>{{.}}</th>{{end}}</tr>
+                            </thead>
+                            <tbody>
+                                {{range .Rows}}
+                                <tr>
+                                    <th class="kind">{{.Kind}}</th>
+                                    {{range .Cells}}
+                                    <td{{if .IsWrong}} class="wrong"{{else if .IsNull}} class="null"{{end}}>
+                                        {{- .Value}}{{if .IsWrong}} <small>should be {{.Expected}}</small>{{end -}}
+                                    </td>
+                                    {{end}}
+                                </tr>
+                                {{end}}
+                            </tbody>
+                        </table>
+                    </div>
+                    {{end}}
+
+                    {{if .Answer}}<p class="answer">The retry was answered <code>{{.Answer}}</code></p>{{end}}
+                </div>
+            </div>
+        </section>
+        {{end}}
+    </fieldset>
+
+    <footer>
+        {{if .Uncompared}}
+        <p>Not compared, because they change on their own: {{range $i, $name := .Uncompared}}{{if $i}}, {{end}}<code>{{$name}}</code>{{end}}</p>
+        {{end}}
+        <p>{{.StartedAt}}, took {{.Duration}}. Made with <a href="https://github.com/nasserwahbeh/halfdone">halfdone</a>.</p>
+    </footer>
+</main>
+</body>
+</html>

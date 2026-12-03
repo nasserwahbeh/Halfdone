@@ -1,0 +1,6 @@
+/halfdone
+/halfdone.exe
+/report.*
+__pycache__/
+node_modules/
+.venv/

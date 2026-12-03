@@ -1,0 +1,29 @@
+# The database your app uses. halfdone copies it and never writes to the original.
+database: postgres://postgres:postgres@127.0.0.1:5432/shop
+
+app:
+  command: [python, app.py]
+  env:
+    # {{database}} becomes the URL of a disposable copy.
+    DATABASE_URL: "{{database}}"
+    # {{outside}} becomes the address of the stand-in service below.
+    PAYMENTS_URL: "{{outside}}"
+  ready: http://127.0.0.1:8000/health
+
+# The thing to test. halfdone delivers it, crashes the app, restarts it, and delivers it again.
+action:
+  request:
+    method: POST
+    url: http://127.0.0.1:8000/orders
+    headers:
+      Content-Type: application/json
+    body: '{"product": "lamp", "quantity": 1}'
+
+# Optional. Counts the calls your app makes to other services.
+outside:
+  listen: 127.0.0.1:9000
+  replies:
+    - method: POST
+      path: /charges
+      status: 200
+      body: '{"id": "charge_1"}'
