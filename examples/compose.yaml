@@ -11,6 +11,7 @@ services:
       - ./create-databases.sh:/docker-entrypoint-initdb.d/create-databases.sh:ro
       - ./shop/schema.sql:/schemas/shop.sql:ro
       - ./invoices/schema.sql:/schemas/invoices.sql:ro
+      - ./durable/schema.sql:/schemas/durable.sql:ro
     healthcheck:
       test: [CMD, pg_isready, --username=postgres, --dbname=invoices, --host=127.0.0.1]
       interval: 1s

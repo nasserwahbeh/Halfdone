@@ -1,0 +1,36 @@
+database: postgres://postgres:postgres@127.0.0.1:54320/durable
+
+processes:
+  - name: front
+    command: [python, shop.py, front]
+    env:
+      DATABASE_URL: "{{database}}"
+    ready: http://127.0.0.1:8100/health
+  - name: worker
+    command: [python, shop.py, worker]
+    env:
+      DATABASE_URL: "{{database}}"
+      PAYMENTS_URL: "{{outside}}"
+      DURABLE_BUG: ${DURABLE_BUG}
+    ready: http://127.0.0.1:8101/health
+
+action:
+  request:
+    method: POST
+    url: http://127.0.0.1:8100/checkouts/7f3c9a52
+    headers:
+      Content-Type: application/json
+    body: '{"product": "lamp", "quantity": 2}'
+
+done: select exists (select from workflows where id = '7f3c9a52' and status = 'done')
+faults: [crash, kill, disconnect]
+# A healthy checkout takes under a second, so a run that has not finished after 10 is stuck.
+timeout: 10s
+
+outside:
+  listen: 127.0.0.1:9000
+  replies:
+    - method: POST
+      path: /charges
+      status: 201
+      body: '{"id": "charge_1"}'
