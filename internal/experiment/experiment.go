@@ -19,7 +19,12 @@ import (
 	"github.com/nasserwahbeh/halfdone/internal/timeline"
 )
 
-const cleanupTimeout = 30 * time.Second
+const (
+	cleanupTimeout = 30 * time.Second
+	// attemptsWhenUnsteady is how often a crash is tried before it counts as unreached, when several processes or
+	// copies make the order of steps differ from run to run.
+	attemptsWhenUnsteady = 3
+)
 
 var (
 	errNothingPermanent = errors.New("the action changed nothing, so there is nothing to crash in the middle of")
@@ -35,21 +40,32 @@ type Observer interface {
 
 // laboratory holds everything that outlives a single run.
 type laboratory struct {
-	server  *database.Server
-	proxy   *proxy.Proxy
-	outside *outside.Service
-	app     app.Settings
-	action  action.Action
-	settle  time.Duration
-	timeout time.Duration
+	server    *database.Server
+	proxy     *proxy.Proxy
+	outside   *outside.Service
+	processes []app.Settings
+	actions   []action.Action
+	resume    []action.Action
+	done      string
+	faults    []config.Fault
+	ignore    []string
+	outage    time.Duration
+	idle      time.Duration
+	settle    time.Duration
+	timeout   time.Duration
+	attempts  int
+
+	backgroundTables []string
+	background       map[string]bool
 }
 
 // healthyObservation is what one undisturbed run looked like from start to end.
 type healthyObservation struct {
-	answer  string
-	moments []timeline.Moment
-	before  []state.Table
-	after   state.State
+	answer     string
+	moments    []timeline.Moment
+	background []timeline.Moment
+	before     []state.Table
+	after      state.State
 }
 
 // Conduct runs the whole experiment described by settings.
@@ -67,34 +83,52 @@ func Conduct(ctx context.Context, settings *config.Config, observer Observer) (f
 		return Findings{}, fmt.Errorf("first healthy run: %w", err)
 	}
 
+	lab.rememberBackground(first.background)
+
 	second, err := lab.observeHealthyRun(ctx, true)
 	if err != nil {
 		return Findings{}, fmt.Errorf("second healthy run: %w", err)
 	}
 
-	rules, err := learnRules(first, second, settings.Ignore)
+	lab.rememberBackground(second.background)
+
+	// The second run may have learned more of what the system does on its own than the first.
+	first.moments = slices.DeleteFunc(first.moments, lab.isBackground)
+
+	rules, err := lab.learnRules(first, second)
 	if err != nil {
 		return Findings{}, err
 	}
 
-	healthyRun := HealthyRun{Answer: first.answer, Moments: first.moments, Uncompared: rules.Volatile.Names()}
+	healthyRun := HealthyRun{
+		Answer:     first.answer,
+		Moments:    first.moments,
+		Background: slices.Concat(first.background, second.background),
+		Uncompared: rules.Volatile.Names(),
+		Faults:     lab.faults,
+		Processes:  lab.listProcessNames(),
+	}
 	observer.ObserveHealthyRun(healthyRun)
 
-	crashes := make([]Crash, 0, len(first.moments))
+	lab.attempts = lab.countAttempts(healthyRun)
 
-	for i, moment := range first.moments {
-		crash, err := lab.crashAfter(ctx, i+1, moment, first.after, rules)
-		if err != nil {
-			return Findings{}, fmt.Errorf("crash %d: %w", i+1, err)
+	crashes := make([]Crash, 0, len(first.moments)*len(lab.faults))
+
+	for i, target := range listTargets(first.moments) {
+		for _, fault := range lab.faults {
+			crash, err := lab.crashAt(ctx, Crash{Number: i + 1, Moment: first.moments[i], Fault: fault}, target, first.after, rules)
+			if err != nil {
+				return Findings{}, fmt.Errorf("crash %d (%s): %w", i+1, fault, err)
+			}
+
+			observer.ObserveCrash(crash)
+
+			crashes = append(crashes, crash)
 		}
-
-		observer.ObserveCrash(crash)
-
-		crashes = append(crashes, crash)
 	}
 
 	return Findings{
-		Action:     lab.action.String(),
+		Action:     describeActions(lab.actions),
 		StartedAt:  startedAt,
 		Duration:   time.Since(startedAt),
 		HealthyRun: healthyRun,
@@ -102,24 +136,34 @@ func Conduct(ctx context.Context, settings *config.Config, observer Observer) (f
 	}, nil
 }
 
+// listTargets names every moment by its signature and how often that signature had come up by then, which finds the
+// same moment again in a run where other processes take their steps in a different order.
+func listTargets(moments []timeline.Moment) []timeline.Target {
+	targets := make([]timeline.Target, 0, len(moments))
+	seen := map[string]int{}
+
+	for _, moment := range moments {
+		signature := moment.Signature()
+		seen[signature]++
+
+		targets = append(targets, timeline.Target{Signature: signature, Occurrence: seen[signature]})
+	}
+
+	return targets
+}
+
 // learnRules finds out what differs between two healthy runs. The second one started with its id counters moved, so
 // anything built from a generated id shows up here instead of looking like damage later.
-func learnRules(first, second healthyObservation, ignored []string) (state.Rules, error) {
+func (l *laboratory) learnRules(first, second healthyObservation) (state.Rules, error) {
 	if len(first.moments) == 0 {
 		return state.Rules{}, errNothingPermanent
 	}
 
 	rules := state.LearnRules(first.before, first.after.Tables, second.after.Tables)
 
-	for _, column := range ignored {
+	for _, column := range l.ignore {
 		separator := strings.LastIndexByte(column, '.')
 		rules.Volatile.Add(column[:separator], column[separator+1:])
-	}
-
-	if len(first.moments) != len(second.moments) {
-		return state.Rules{}, fmt.Errorf(
-			"%w: %d permanent steps, then %d", errUnrepeatable, len(first.moments), len(second.moments),
-		)
 	}
 
 	comparison := state.Compare(first.after, second.after, rules)
@@ -128,6 +172,58 @@ func learnRules(first, second healthyObservation, ignored []string) (state.Rules
 	}
 
 	return rules, nil
+}
+
+// countAttempts allows a few tries per crash when the order of steps is not the same in every run.
+func (l *laboratory) countAttempts(run HealthyRun) int {
+	if len(l.processes) > 1 || len(l.actions) > 1 || len(run.Background) > 0 {
+		return attemptsWhenUnsteady
+	}
+
+	return 1
+}
+
+// isBackground reports the steps that only write to tables the settings name as the system's own business.
+func (l *laboratory) isBackground(moment timeline.Moment) bool {
+	if l.background[moment.Signature()] {
+		return true
+	}
+
+	if len(l.backgroundTables) == 0 || moment.Kind != timeline.Database {
+		return false
+	}
+
+	for _, statement := range moment.Steps {
+		tables := listWrittenTables(statement)
+		if len(tables) == 0 {
+			return false
+		}
+
+		for _, table := range tables {
+			if !slices.ContainsFunc(l.backgroundTables, func(pattern string) bool {
+				return config.MatchesPattern(pattern, table)
+			}) {
+				return false
+			}
+		}
+	}
+
+	return true
+}
+
+func (l *laboratory) isIgnoredTable(table string) bool {
+	return slices.ContainsFunc(l.ignore, func(pattern string) bool {
+		return strings.HasSuffix(pattern, ".*") && config.MatchesPattern(strings.TrimSuffix(pattern, ".*"), table)
+	})
+}
+
+func (l *laboratory) listProcessNames() []string {
+	names := make([]string, len(l.processes))
+	for i, process := range l.processes {
+		names[i] = process.Name
+	}
+
+	return names
 }
 
 // listPlaces names every table and call in which something differs.
@@ -147,15 +243,26 @@ func listPlaces(comparison state.Comparison) []string {
 	return places
 }
 
+func describeActions(actions []action.Action) string {
+	if len(actions) == 1 {
+		return actions[0].String()
+	}
+
+	return fmt.Sprintf("%s (%d copies at once)", actions[0], len(actions))
+}
+
 func openLaboratory(ctx context.Context, settings *config.Config) (opened *laboratory, err error) {
 	opened = &laboratory{
-		action: action.Action{
-			Request:   settings.Action.Request,
-			Command:   settings.Action.Command,
-			Directory: settings.ResolveDirectory(settings.App.Directory),
-		},
-		settle:  settings.Settle,
-		timeout: settings.Timeout,
+		done:             settings.Done,
+		faults:           settings.Faults,
+		ignore:           settings.Ignore,
+		outage:           settings.Outage,
+		idle:             settings.Idle,
+		settle:           settings.Settle,
+		timeout:          settings.Timeout,
+		attempts:         1,
+		backgroundTables: settings.Background,
+		background:       map[string]bool{},
 	}
 
 	defer func() {
@@ -163,6 +270,18 @@ func openLaboratory(ctx context.Context, settings *config.Config) (opened *labor
 			err = errors.Join(err, opened.close(ctx))
 		}
 	}()
+
+	processes := settings.ListProcesses()
+	directory := settings.ResolveDirectory(processes[0].Directory)
+	opened.actions = fillCopies(settings.Action, settings.Copies, directory)
+	opened.resume = opened.actions
+
+	switch {
+	case settings.Resume.DeliversNothing:
+		opened.resume = nil
+	case settings.Resume.Own != nil:
+		opened.resume = fillCopies(*settings.Resume.Own, settings.Copies, directory)
+	}
 
 	opened.server, err = database.Connect(ctx, settings.Database)
 	if err != nil {
@@ -173,27 +292,55 @@ func openLaboratory(ctx context.Context, settings *config.Config) (opened *labor
 		return opened, err
 	}
 
-	opened.proxy, err = proxy.Listen(settings.Proxy, opened.server.Address(), opened.server.SourceName())
+	databaseEntrances := make([]proxy.Entrance, len(processes))
+	outsideEntrances := make([]outside.Entrance, len(processes))
+
+	for i, process := range processes {
+		databaseEntrances[i] = proxy.Entrance{Process: process.Name, Address: settings.ProxyAddress(i)}
+		outsideEntrances[i] = outside.Entrance{Process: process.Name, Address: settings.OutsideAddress(i)}
+
+		placeholders := settings.Placeholders(i, opened.server.ProxiedURL(settings.ProxyAddress(i)))
+		environment := make(map[string]string, len(process.Env))
+
+		for name, value := range process.Env {
+			environment[name] = placeholders.Replace(value)
+		}
+
+		opened.processes = append(opened.processes, app.Settings{
+			Name:        process.Name,
+			Command:     config.FillAll(placeholders, process.Command),
+			Directory:   settings.ResolveDirectory(process.Directory),
+			Environment: environment,
+			ReadyURL:    process.Ready,
+			KillCommand: config.FillAll(placeholders, process.Kill),
+		})
+	}
+
+	opened.proxy, err = proxy.Listen(databaseEntrances, opened.server.Address(), opened.server.SourceName())
 	if err != nil {
 		return opened, err
 	}
 
 	if settings.Outside != nil {
-		opened.outside, err = outside.Listen(settings.Outside.Listen, settings.Outside.Replies)
+		opened.outside, err = outside.Listen(outsideEntrances, settings.Outside.Replies)
 		if err != nil {
 			return opened, err
 		}
 	}
 
-	opened.app = app.Settings{
-		Command:     settings.App.Command,
-		Directory:   settings.ResolveDirectory(settings.App.Directory),
-		Environment: settings.FillEnvironment(opened.server.ProxiedURL(settings.Proxy)),
-		ReadyURL:    settings.App.Ready,
-		KillCommand: settings.App.Kill,
+	return opened, nil
+}
+
+// fillCopies makes one action per copy, with {{copy}} filled in.
+func fillCopies(template config.Action, copies int, directory string) []action.Action {
+	filled := make([]action.Action, copies)
+
+	for i := range filled {
+		copied := config.FillAction(template, i+1)
+		filled[i] = action.Action{Request: copied.Request, Command: copied.Command, Directory: directory}
 	}
 
-	return opened, nil
+	return filled
 }
 
 // close still cleans up when the experiment was interrupted.

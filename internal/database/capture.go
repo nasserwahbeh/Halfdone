@@ -80,8 +80,8 @@ func (t tableIdentity) displayName() string {
 	return t.schema + "." + t.name
 }
 
-// Capture reads every row of every table in the workspace.
-func (s *Server) Capture(ctx context.Context) ([]state.Table, error) {
+// Capture reads every row of every table in the workspace, apart from the tables skip names.
+func (s *Server) Capture(ctx context.Context, skip func(table string) bool) ([]state.Table, error) {
 	connection, err := s.connectWorkspace(ctx)
 	if err != nil {
 		return nil, err
@@ -107,6 +107,10 @@ func (s *Server) Capture(ctx context.Context) ([]state.Table, error) {
 	tables := make([]state.Table, 0, len(identities))
 
 	for _, identity := range identities {
+		if skip(identity.displayName()) {
+			continue
+		}
+
 		table, err := captureTable(ctx, snapshot, identity)
 		if err != nil {
 			return nil, fmt.Errorf("capture table %s: %w", identity.displayName(), err)

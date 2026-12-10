@@ -39,7 +39,10 @@ const (
 		create table outbox (id bigserial primary key, body jsonb not null);
 
 		create function pay(amount integer) returns void language sql as
-			$$ insert into payments (amount) values (amount) $$;`
+			$$ insert into payments (amount) values (amount) $$;
+
+		create table jobs (id text primary key, status text not null default 'queued');
+		create table heartbeats (worker text primary key, beat_at timestamptz not null);`
 )
 
 // scenarios are small apps, each with its own way of getting an action right or wrong.

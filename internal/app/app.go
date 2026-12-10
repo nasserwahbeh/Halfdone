@@ -3,7 +3,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -22,8 +21,10 @@ const (
 	killCommandGrace  = 5 * time.Second
 )
 
-// Settings describe how to start, probe and kill the app.
+// Settings describe how to start, probe and kill one process of the system under test.
 type Settings struct {
+	// Name is what the process is called in messages, such as "app" or "worker".
+	Name        string
 	Command     []string
 	Directory   string
 	Environment map[string]string
@@ -93,15 +94,25 @@ func (p *Process) WaitReady(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
-			return p.AddOutput(fmt.Errorf("the app did not answer at %s in time", p.settings.ReadyURL))
+			return p.AddOutput(fmt.Errorf("the %s did not answer at %s in time", p.settings.Name, p.settings.ReadyURL))
 		case <-p.exited:
-			return p.AddOutput(errors.New("the app exited before it was ready"))
+			return p.AddOutput(fmt.Errorf("the %s exited before it was ready", p.settings.Name))
 		case <-ticker.C:
 		}
 
 		if probe(ctx) {
 			return nil
 		}
+	}
+}
+
+// HasExited reports whether the process has ended, whether it was killed or stopped on its own.
+func (p *Process) HasExited() bool {
+	select {
+	case <-p.exited:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -120,14 +131,14 @@ func (p *Process) kill(ctx context.Context) error {
 	}
 
 	if err := p.group.kill(); err != nil {
-		return fmt.Errorf("kill the app: %w", err)
+		return fmt.Errorf("kill the %s: %w", p.settings.Name, err)
 	}
 
 	select {
 	case <-p.exited:
 		return nil
 	case <-ctx.Done():
-		return fmt.Errorf("wait for the app to die: %w", ctx.Err())
+		return fmt.Errorf("wait for the %s to die: %w", p.settings.Name, ctx.Err())
 	}
 }
 
@@ -138,7 +149,7 @@ func (p *Process) AddOutput(problem error) error {
 		return problem
 	}
 
-	return fmt.Errorf("%w\n\nthe app's last output was:\n%s", problem, output)
+	return fmt.Errorf("%w\n\nthe %s's last output was:\n%s", problem, p.settings.Name, output)
 }
 
 // executeKillCommand leaves the local process a moment to finish by itself. "docker run --rm", for one, only exits once
@@ -154,7 +165,7 @@ func (p *Process) executeKillCommand(ctx context.Context) error {
 	}
 
 	if err != nil {
-		return fmt.Errorf("kill the app: %w: %s", err, strings.TrimSpace(string(output)))
+		return fmt.Errorf("kill the %s: %w: %s", p.settings.Name, err, strings.TrimSpace(string(output)))
 	}
 
 	return nil

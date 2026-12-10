@@ -4,6 +4,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nasserwahbeh/halfdone/internal/config"
 	"github.com/nasserwahbeh/halfdone/internal/state"
 	"github.com/nasserwahbeh/halfdone/internal/timeline"
 )
@@ -16,7 +17,7 @@ const (
 	Recovered Outcome = "recovered"
 	// Damaged means something was duplicated, lost or left half done.
 	Damaged Outcome = "damaged"
-	// Stuck means the app did not start again.
+	// Stuck means a process did not start again, or the action never finished.
 	Stuck Outcome = "stuck"
 	// Unreached means the action took a different path and never got to the moment of the crash.
 	Unreached Outcome = "unreached"
@@ -24,10 +25,14 @@ const (
 
 // Crash is one run in which the plug was pulled.
 type Crash struct {
-	// Number is the 1-based position of the moment after which the app was killed.
-	Number  int             `json:"number"`
-	Moment  timeline.Moment `json:"moment"`
-	Outcome Outcome         `json:"outcome"`
+	// Number is the 1-based position of the moment after which the fault struck.
+	Number int             `json:"number"`
+	Moment timeline.Moment `json:"moment"`
+	// Fault is what was done to the system at that moment.
+	Fault config.Fault `json:"fault"`
+	// Process is the process that took the step, and the one a kill or disconnect was aimed at.
+	Process string  `json:"process,omitempty"`
+	Outcome Outcome `json:"outcome"`
 	// Answer is what the app said when the action was delivered again.
 	Answer string `json:"answer,omitempty"`
 	// Problem explains an outcome that is not about the data.
@@ -39,8 +44,14 @@ type Crash struct {
 type HealthyRun struct {
 	Answer  string            `json:"answer"`
 	Moments []timeline.Moment `json:"moments"`
+	// Background lists the steps the system took on its own while idle, which were left out.
+	Background []timeline.Moment `json:"background,omitempty"`
 	// Uncompared lists the columns that change on their own and were left out of the comparison.
 	Uncompared []string `json:"uncompared"`
+	// Faults lists what was done at each moment.
+	Faults []config.Fault `json:"faults"`
+	// Processes names the processes of the system, in the order they start.
+	Processes []string `json:"processes"`
 }
 
 // Findings is the result of a whole experiment.

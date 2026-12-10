@@ -29,9 +29,16 @@ type Reply struct {
 	Body    string            `yaml:"body"`
 }
 
+// Entrance is where one process sends its calls. Every process gets its own, so that each call is known to come from
+// it.
+type Entrance struct {
+	Process string
+	Address string
+}
+
 // Service answers every request and remembers the ones that change something.
 type Service struct {
-	server  *http.Server
+	servers []*http.Server
 	replies []Reply
 
 	mu    sync.Mutex
@@ -40,19 +47,31 @@ type Service struct {
 	keys  map[string]bool
 }
 
-// Listen opens a stand-in service. Requests without a matching reply get an empty JSON object.
-func Listen(address string, replies []Reply) (*Service, error) {
-	listener, err := net.Listen("tcp", address)
-	if err != nil {
-		return nil, fmt.Errorf("listen for outside calls: %w", err)
+// Listen opens a stand-in service with one entrance per process. Requests without a matching reply get an empty JSON
+// object.
+func Listen(entrances []Entrance, replies []Reply) (*Service, error) {
+	opened := newService(replies)
+
+	for _, entrance := range entrances {
+		listener, err := net.Listen("tcp", entrance.Address)
+		if err != nil {
+			return nil, errors.Join(
+				fmt.Errorf("listen for outside calls from %s: %w", entrance.Process, err),
+				opened.Close(),
+			)
+		}
+
+		server := &http.Server{Handler: opened.handlerFor(entrance.Process), ReadHeaderTimeout: readHeaderTimeout}
+		opened.servers = append(opened.servers, server)
+
+		go func() { _ = server.Serve(listener) }()
 	}
 
-	opened := &Service{replies: replies, calls: map[string]int{}, keys: map[string]bool{}}
-	opened.server = &http.Server{Handler: opened, ReadHeaderTimeout: readHeaderTimeout}
-
-	go func() { _ = opened.server.Serve(listener) }()
-
 	return opened, nil
+}
+
+func newService(replies []Reply) *Service {
+	return &Service{replies: replies, calls: map[string]int{}, keys: map[string]bool{}}
 }
 
 // SetTimeline reports calls to another timeline without forgetting the ones already made.
@@ -82,42 +101,48 @@ func (s *Service) Calls() map[string]int {
 
 // Close stops the service.
 func (s *Service) Close() error {
-	if err := s.server.Close(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return fmt.Errorf("close outside service: %w", err)
+	var problems []error
+
+	for _, server := range s.servers {
+		if err := server.Close(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			problems = append(problems, fmt.Errorf("close outside service: %w", err))
+		}
 	}
 
-	return nil
+	return errors.Join(problems...)
 }
 
-// ServeHTTP accepts the call first and answers second, like any real service would.
-func (s *Service) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
-	// Answering while the body is still arriving can reset the connection under the app.
-	if _, err := io.Copy(io.Discard, request.Body); err != nil {
-		panic(http.ErrAbortHandler)
-	}
+// handlerFor accepts the call first and answers second, like any real service would.
+func (s *Service) handlerFor(process string) http.HandlerFunc {
+	return func(writer http.ResponseWriter, request *http.Request) {
+		// Answering while the body is still arriving can reset the connection under the app.
+		if _, err := io.Copy(io.Discard, request.Body); err != nil {
+			panic(http.ErrAbortHandler)
+		}
 
-	if s.hasPulledPlug(request) {
-		panic(http.ErrAbortHandler)
-	}
+		if s.hasPulledPlug(process, request) {
+			panic(http.ErrAbortHandler)
+		}
 
-	reply := s.findReply(request)
-	for name, value := range reply.Headers {
-		writer.Header().Set(name, value)
-	}
+		reply := s.findReply(request)
+		for name, value := range reply.Headers {
+			writer.Header().Set(name, value)
+		}
 
-	if writer.Header().Get("Content-Type") == "" {
-		writer.Header().Set("Content-Type", "application/json")
-	}
+		if writer.Header().Get("Content-Type") == "" {
+			writer.Header().Set("Content-Type", "application/json")
+		}
 
-	writer.WriteHeader(reply.Status)
-	_, _ = writer.Write([]byte(reply.Body))
+		writer.WriteHeader(reply.Status)
+		_, _ = writer.Write([]byte(reply.Body))
+	}
 }
 
-func (s *Service) hasPulledPlug(request *http.Request) bool {
+func (s *Service) hasPulledPlug(process string, request *http.Request) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.line == nil || s.line.IsFrozen() {
+	if s.line == nil || s.line.IsSevered(process) {
 		return true
 	}
 
@@ -138,7 +163,7 @@ func (s *Service) hasPulledPlug(request *http.Request) bool {
 
 	s.calls[call]++
 
-	return s.line.RecordCall(call)
+	return s.line.RecordCall(process, call)
 }
 
 func (s *Service) findReply(request *http.Request) Reply {
