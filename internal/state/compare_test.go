@@ -107,6 +107,25 @@ func TestCompareLeavesOutIgnoredTables(t *testing.T) {
 	assertDifferences(t, compareTables(shopTables(ordersAt("1"), nil), shopTables(ordersAt("1", "2"), nil), rules))
 }
 
+func TestVolatileMatchesPatterns(t *testing.T) {
+	volatile := Volatile{}
+	volatile.Add("dbos.*", EveryColumn)
+	volatile.Add("*", "updated_at")
+
+	tests := map[[2]string]bool{
+		{"dbos.workflow_status", "status"}:  true,
+		{"orders", "updated_at"}:            true,
+		{"orders", "status"}:                false,
+		{"public_dbos.workflows", "status"}: false,
+	}
+
+	for name, want := range tests {
+		if got := volatile.Has(name[0], name[1]); got != want {
+			t.Errorf("%s.%s is volatile: %v, want %v", name[0], name[1], got, want)
+		}
+	}
+}
+
 func TestCompareCalls(t *testing.T) {
 	expected := map[string]int{"POST /charges": 1, "POST /emails": 1}
 	actual := map[string]int{"POST /charges": 2, "POST /refunds": 1}

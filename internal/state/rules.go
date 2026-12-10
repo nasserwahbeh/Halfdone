@@ -2,7 +2,9 @@ package state
 
 import (
 	"maps"
+	"path"
 	"slices"
+	"strings"
 )
 
 const (
@@ -37,9 +39,26 @@ func (v Volatile) Add(table, column string) {
 	v[table][column] = true
 }
 
-// Has reports whether a column is volatile.
+// Has reports whether a column is volatile. Table and column names may be given as patterns, such as "dbos.*" for every
+// table in a schema.
 func (v Volatile) Has(table, column string) bool {
-	return v[table][column] || v[table][EveryColumn]
+	if v[table][column] || v[table][EveryColumn] {
+		return true
+	}
+
+	for pattern, columns := range v {
+		if !isPattern(pattern) || !matches(pattern, table) {
+			continue
+		}
+
+		for columnPattern := range columns {
+			if matches(columnPattern, column) {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // Names lists every volatile column as "table.column", sorted.
@@ -55,6 +74,16 @@ func (v Volatile) Names() []string {
 	slices.Sort(names)
 
 	return names
+}
+
+func isPattern(name string) bool {
+	return strings.ContainsAny(name, "*?[")
+}
+
+func matches(pattern, name string) bool {
+	isMatch, err := path.Match(pattern, name)
+
+	return err == nil && isMatch
 }
 
 func (r Rules) isSeeded(table, key string) bool {
