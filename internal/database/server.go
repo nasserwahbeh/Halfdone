@@ -26,6 +26,15 @@ const (
 	countClientsQuery = `
 		select count(*) from pg_stat_activity
 		where datname = $1 and backend_type = 'client backend'`
+
+	checkWritesQuery = `
+		select backend_xid is not null, state is not null
+		from pg_stat_activity
+		where pid = $1`
+
+	countBackendsQuery = `
+		select count(*) from pg_stat_activity
+		where datname = $1 and backend_type = 'client backend' and pid = any ($2::bigint[])`
 )
 
 // Server clones one source database and never writes to the original.
@@ -158,6 +167,69 @@ func (s *Server) WaitDisconnected(ctx context.Context) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+// WaitGone blocks until PostgreSQL has rolled back and forgotten the given connections, which is what killing one
+// process out of several leaves to wait for.
+func (s *Server) WaitGone(ctx context.Context, backends []uint32) error {
+	ticker := time.NewTicker(disconnectPollInterval)
+	defer ticker.Stop()
+
+	processIDs := make([]int64, len(backends))
+	for i, backend := range backends {
+		processIDs[i] = int64(backend)
+	}
+
+	for {
+		var count int
+
+		s.mu.Lock()
+		err := s.maintenance.QueryRow(ctx, countBackendsQuery, s.workspace, processIDs).Scan(&count)
+		s.mu.Unlock()
+
+		if err != nil {
+			return fmt.Errorf("count connections: %w", err)
+		}
+
+		if count == 0 {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("wait for %d connections to close: %w", count, ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+// CheckWrites reports whether the open transaction of a server process has been given a transaction id, which
+// PostgreSQL only does once it writes. isKnown is false when the process is gone or hidden from this connection.
+func (s *Server) CheckWrites(ctx context.Context, backend uint32) (hasWritten, isKnown bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.maintenance.QueryRow(ctx, checkWritesQuery, int64(backend)).Scan(&hasWritten, &isKnown); err != nil {
+		return false, false
+	}
+
+	return hasWritten, isKnown
+}
+
+// IsDone runs a query on the workspace that answers whether the action has finished.
+func (s *Server) IsDone(ctx context.Context, query string) (bool, error) {
+	connection, err := s.connectWorkspace(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = connection.Close(ctx) }()
+
+	var isDone bool
+	if err := connection.QueryRow(ctx, query).Scan(&isDone); err != nil {
+		return false, fmt.Errorf("ask whether the action is done: %w", err)
+	}
+
+	return isDone, nil
 }
 
 // Close drops both copies and disconnects.
