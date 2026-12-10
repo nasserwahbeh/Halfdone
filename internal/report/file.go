@@ -45,6 +45,10 @@ type step struct {
 	Statements []string
 	Outcome    string
 	Label      string
+	// Fault names the fault when several were tried, and Process the process that took the step when there are several.
+	Fault      string
+	Process    string
+	Cut        string
 	IsSelected bool
 	Aftermath  string
 	Answer     string
@@ -98,7 +102,7 @@ func describePage(findings experiment.Findings) page {
 	selected := 0
 
 	for i, crash := range findings.Crashes {
-		steps = append(steps, describeStep(crash))
+		steps = append(steps, describeStep(crash, findings.HealthyRun))
 
 		if isFailure(crash.Outcome) && !isFailure(findings.Crashes[selected].Outcome) {
 			selected = i
@@ -121,21 +125,31 @@ func describePage(findings experiment.Findings) page {
 	}
 }
 
-func describeStep(crash experiment.Crash) step {
+func describeStep(crash experiment.Crash, run experiment.HealthyRun) step {
 	summary := condense(crash.Moment.Steps[0])
-
-	return step{
+	described := step{
 		Summary:    summary,
 		OtherCount: len(crash.Moment.Steps) - 1,
 		IsOutside:  crash.Moment.Kind == timeline.Outside,
 		Statements: expandStatements(crash.Moment.Steps, summary),
 		Outcome:    string(crash.Outcome),
 		Label:      labelOutcome(crash.Outcome),
+		Cut:        describeCut(crash, len(run.Processes)),
 		Aftermath:  describeAftermath(crash),
 		Answer:     crash.Answer,
 		Problems:   describeProblems(crash),
 		Rows:       groupRows(crash.Comparison.Rows),
 	}
+
+	if len(run.Faults) > 1 {
+		described.Fault = string(crash.Fault)
+	}
+
+	if len(run.Processes) > 1 {
+		described.Process = crash.Moment.Process
+	}
+
+	return described
 }
 
 func expandStatements(statements []string, summary string) []string {
@@ -181,7 +195,7 @@ func describeAftermath(crash experiment.Crash) string {
 	case experiment.Damaged:
 		return "After a restart and a retry, this was wrong:"
 	case experiment.Stuck:
-		return "The app was started again but never came up:"
+		return "It never recovered:"
 	default:
 		return "This crash could not be tested:"
 	}
@@ -194,7 +208,7 @@ func labelOutcome(outcome experiment.Outcome) string {
 	case experiment.Damaged:
 		return "Damaged"
 	case experiment.Stuck:
-		return "Did not start"
+		return "Stuck"
 	default:
 		return "Not reached"
 	}

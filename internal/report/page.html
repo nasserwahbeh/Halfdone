@@ -27,8 +27,9 @@
                     <code>{{.Summary}}</code>
                     {{if .OtherCount}}<small>and {{.OtherCount}} more in the same transaction</small>{{end}}
                     {{if .IsOutside}}<small>call to another service</small>{{end}}
+                    {{if .Process}}<small>by the {{.Process}}</small>{{end}}
                 </span>
-                <span class="outcome">{{.Label}}</span>
+                <span class="outcome">{{if .Fault}}<span class="fault">{{.Fault}}</span> {{end}}{{.Label}}</span>
             </label>
 
             <div class="aftermath">
@@ -39,7 +40,7 @@
                     </ol>
                     {{end}}
 
-                    <p class="cut">This step had happened, but the app was killed before it heard back.</p>
+                    <p class="cut">{{.Cut}}</p>
 
                     <p>{{.Aftermath}}</p>
 

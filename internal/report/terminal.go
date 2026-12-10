@@ -23,6 +23,11 @@ const (
 type Terminal struct {
 	writer   io.Writer
 	hasColor bool
+
+	// showsFaults and showsProcesses are set once there is more than one of either to tell apart.
+	showsFaults    bool
+	showsProcesses bool
+	lastNumber     int
 }
 
 // NewTerminal prints to writer, with color if asked.
@@ -32,33 +37,67 @@ func NewTerminal(writer io.Writer, hasColor bool) *Terminal {
 
 // ObserveHealthyRun prints what the action does when nothing goes wrong.
 func (t *Terminal) ObserveHealthyRun(run experiment.HealthyRun) {
+	t.showsFaults = len(run.Faults) > 1
+	t.showsProcesses = len(run.Processes) > 1
+
 	t.printLine("%s %s", t.paint(styleBold, "Healthy run"), run.Answer)
 	t.printLine("%s", t.paint(styleDim, describeHealthyRun(run)))
 	t.printLine("")
 }
 
-// ObserveCrash prints one crash and what it left behind.
+// ObserveCrash prints one crash and what it left behind. A step tried with several faults is printed once, above
+// all of them.
 func (t *Terminal) ObserveCrash(crash experiment.Crash) {
+	if crash.Number != t.lastNumber {
+		if t.lastNumber != 0 && t.showsFaults {
+			t.printLine("")
+		}
+
+		t.printStep(crash)
+		t.lastNumber = crash.Number
+	}
+
+	outcome := t.paintOutcome(crash.Outcome)
+	indent := "      "
+
+	if t.showsFaults {
+		outcome = fmt.Sprintf("%-11s %s", crash.Fault, outcome)
+		indent += strings.Repeat(" ", 12)
+	}
+
+	t.printLine("    %s", outcome)
+
+	for _, problem := range describeProblems(crash) {
+		t.printLine("%s%s", indent, strings.ReplaceAll(problem, "\n", "\n"+indent))
+	}
+
+	if !t.showsFaults {
+		t.printLine("")
+	}
+}
+
+func (t *Terminal) printStep(crash experiment.Crash) {
 	for i, step := range crash.Moment.Steps {
 		marker := "  "
 		if i == 0 {
 			marker = fmt.Sprintf("%2d", crash.Number)
 		}
 
-		t.printLine("%s  %s", t.paint(styleDim, marker), truncate(condense(step)))
+		line := truncate(condense(step))
+		if i == 0 && t.showsProcesses {
+			line += t.paint(styleDim, " · "+crash.Moment.Process)
+		}
+
+		t.printLine("%s  %s", t.paint(styleDim, marker), line)
 	}
-
-	t.printLine("    %s", t.paintOutcome(crash.Outcome))
-
-	for _, problem := range describeProblems(crash) {
-		t.printLine("      %s", strings.ReplaceAll(problem, "\n", "\n      "))
-	}
-
-	t.printLine("")
 }
 
 // PrintVerdict prints the last line of an experiment.
 func (t *Terminal) PrintVerdict(findings experiment.Findings) {
+	if t.showsFaults {
+		t.printLine("")
+	}
+
 	style := styleGreen
 	if findings.CountFailures() > 0 {
 		style = styleRed
@@ -74,7 +113,7 @@ func (t *Terminal) paintOutcome(outcome experiment.Outcome) string {
 	case experiment.Damaged:
 		return t.paint(styleRed, "✗ damaged")
 	case experiment.Stuck:
-		return t.paint(styleRed, "✗ did not start again")
+		return t.paint(styleRed, "✗ stuck")
 	default:
 		return t.paint(styleYellow, "? never got here")
 	}
@@ -94,6 +133,19 @@ func (t *Terminal) printLine(format string, arguments ...any) {
 
 func describeHealthyRun(run experiment.HealthyRun) string {
 	description := countNoun(len(run.Moments), "permanent step", "permanent steps")
+
+	if len(run.Processes) > 1 {
+		description += " across " + strings.Join(run.Processes, ", ")
+	}
+
+	if len(run.Faults) > 1 {
+		description += ", each tried with " + joinFaults(run.Faults)
+	}
+
+	if count := countSignatures(run.Background); count > 0 {
+		description += ", leaving out " + countNoun(count, "step", "steps") + " the system takes on its own"
+	}
+
 	if len(run.Uncompared) > 0 {
 		description += ", not comparing " + strings.Join(run.Uncompared, ", ")
 	}
