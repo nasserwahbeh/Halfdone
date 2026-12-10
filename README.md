@@ -198,6 +198,21 @@ Creating a dashboard in Grafana 13.4.0 commits the dashboard first and its defau
 between leaves a dashboard in the root folder that only server admins can open, and the retry is refused because it
 already exists. Reported as [issue 140113](https://github.com/grafana/grafana/issues/140113).
 
+## What it found in DBOS and Vercel Workflow
+
+DBOS and Vercel Workflow are durable workflow engines: they save a workflow's progress in PostgreSQL so that it can
+resume after a crash. The `disconnect` fault cuts a process off from the database right after a commit lands, so the
+step has happened and the engine never hears about it. In both engines, the step that claims queued work is not ready
+for that:
+
+- In DBOS 3.7.0, a workflow whose queue claim lost its reply stays `PENDING` until the process restarts. With a global
+  concurrency limit of 1, it holds up the whole queue. Reported as
+  [issue 1007](https://github.com/dbos-inc/dbos-transact-py/issues/1007).
+- In Vercel Workflow, on world-postgres 5.6.1 and 5.6.2, a job whose claim lost its reply stays locked, and its run waits
+  up to 4 hours with the default settings. Reported as [issue 6037](https://github.com/vercel/workflow/issues/6037).
+
+Both reports include a short reproduction that does not need Halfdone.
+
 ## How it works
 
 Halfdone sits between the app and PostgreSQL and relays every byte. When a transaction commits, it holds back
