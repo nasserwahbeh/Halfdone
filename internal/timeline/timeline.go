@@ -29,8 +29,10 @@ const (
 
 // Moment is something that has permanently happened, whether or not the app has heard about it yet.
 type Moment struct {
-	Kind  Kind     `json:"kind"`
-	Steps []string `json:"steps"`
+	Kind Kind `json:"kind"`
+	// Process is the name of the process that took the step.
+	Process string   `json:"process,omitempty"`
+	Steps   []string `json:"steps"`
 }
 
 // CommitCounter returns a number that grows whenever PostgreSQL finishes a transaction that wrote something.
