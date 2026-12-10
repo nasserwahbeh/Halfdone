@@ -130,7 +130,7 @@ of them. A container can reach its port as `host.docker.internal:{{database_port
 | `resume` | What is delivered after a fault: `same` (the default), `nothing`, or a `request` or `command` of its own. |
 | `copies` | How many copies of the action are delivered at once. `{{copy}}` in the action becomes 1, 2, … |
 | `idle` | How long to watch the started system before the action, to learn what it writes on its own. Default `settle`. |
-| `background` | Tables the system writes to on its own, such as heartbeats. Writes to them are not steps. |
+| `background` | Tables the system writes to on its own, such as heartbeats, as `table` or `schema.*`. Writes to them are not steps. |
 | `outage` | How long a disconnected process stays cut off. Default `0s`. |
 
 ### Which fault catches what
@@ -212,6 +212,8 @@ explain this and the other decisions.
 ## What it does not do
 
 - It strikes once per run. Two crashes in a row, or a race that needs a particular order, are left to chance.
+- It strikes right after a commit, by which time a write the app already sent on another connection lands anyway. A
+  race between two connections of one process shows up at the steps that call other services, not at the commits.
 - It wants a PostgreSQL server to itself. Outside an explicit transaction, whether a statement wrote is read from a
   counter that covers the whole server, so two experiments at once can mistake each other's writes for their own.
 - It sees PostgreSQL and the calls sent to its stand-in service. Files, Redis and queues are not compared.
