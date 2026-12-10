@@ -121,6 +121,36 @@ func TestTimelineLearnsWhatHappensWhileIdle(t *testing.T) {
 	}
 }
 
+func TestTimelineStillRecordsCertainWritesOfStepsOnlyInferredWhileIdle(t *testing.T) {
+	commits := uint64(1)
+	line := openTimeline(t, Plan{}, func() uint64 { return commits })
+	claim := []string{"update jobs set locked_by = $1 where id = (select id from jobs limit 1) returning *"}
+
+	commits++
+
+	line.RecordTransaction("worker", claim, false)
+	line.RecordTransaction("worker", []string{"update workers set beat_at = now()"}, true)
+
+	if learned := line.LearnBackground(); len(learned) != 2 {
+		t.Fatalf("learned %+v", learned)
+	}
+
+	commits++
+
+	line.RecordTransaction("worker", claim, false)
+	line.RecordTransaction("worker", []string{"update workers set beat_at = now()"}, true)
+
+	if len(line.Moments()) != 0 {
+		t.Fatalf("recorded idle-looking steps: %+v", line.Moments())
+	}
+
+	line.RecordTransaction("worker", claim, true)
+
+	if moments := line.Moments(); len(moments) != 1 || moments[0].Inferred {
+		t.Errorf("recorded %+v, want the claim that certainly wrote", moments)
+	}
+}
+
 func TestTimelineOnlyCountsReadsThatWrote(t *testing.T) {
 	commits := uint64(5)
 	line := openTimeline(t, Plan{}, func() uint64 { return commits })

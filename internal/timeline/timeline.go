@@ -41,6 +41,8 @@ type Moment struct {
 	// Process is the name of the process that took the step.
 	Process string   `json:"process,omitempty"`
 	Steps   []string `json:"steps"`
+	// Inferred is set when the only sign of a write was the commit counter, which another process's commit moves too.
+	Inferred bool `json:"inferred,omitempty"`
 }
 
 // Target is the moment to pull the plug on: the nth time a step with this signature happens. The zero value never
@@ -84,6 +86,7 @@ type Timeline struct {
 	culprit        string
 	severed        map[string]chan struct{}
 	learned        map[string]bool
+	suspected      map[string]bool
 	moments        []Moment
 	occurrences    map[string]int
 	commitsSeen    uint64
@@ -103,6 +106,7 @@ func New(countCommits CommitCounter, plan Plan) *Timeline {
 		frozen:       make(chan struct{}),
 		severed:      map[string]chan struct{}{},
 		learned:      map[string]bool{},
+		suspected:    map[string]bool{},
 		occurrences:  map[string]int{},
 	}
 }
@@ -157,7 +161,7 @@ func (t *Timeline) RecordTransaction(process string, statements []string, isKnow
 		return false
 	}
 
-	return t.record(Moment{Kind: Database, Process: process, Steps: statements})
+	return t.record(Moment{Kind: Database, Process: process, Steps: statements, Inferred: !isKnownWrite})
 }
 
 // RecordCall reports a call another service has accepted, and returns whether the process that made it has to lose
@@ -236,14 +240,20 @@ func (t *Timeline) Thaw() {
 }
 
 // LearnBackground treats every step recorded so far as something the system does on its own, forgets them, and
-// returns them. Steps with the same signatures are not recorded from then on.
+// returns them. Steps with the same signatures are not recorded from then on, except that a step only inferred while
+// idle is still recorded when it is seen writing for certain: a poll that matched nothing while another process
+// committed looks like a write, and the same poll claiming a job later is one.
 func (t *Timeline) LearnBackground() []Moment {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
 	learned := t.moments
 	for _, moment := range learned {
-		t.learned[moment.Signature()] = true
+		if moment.Inferred {
+			t.suspected[moment.Signature()] = true
+		} else {
+			t.learned[moment.Signature()] = true
+		}
 	}
 
 	t.moments = nil
@@ -287,7 +297,7 @@ func (t *Timeline) WaitQuiet(ctx context.Context, period time.Duration) error {
 // record keeps a moment and pulls the plug if it is the target.
 func (t *Timeline) record(moment Moment) bool {
 	signature := moment.Signature()
-	if t.learned[signature] || t.plan.IsBackground(moment) {
+	if t.learned[signature] || (moment.Inferred && t.suspected[signature]) || t.plan.IsBackground(moment) {
 		return false
 	}
 
