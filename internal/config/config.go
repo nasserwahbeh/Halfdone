@@ -447,6 +447,12 @@ func (c *Config) validatePatterns() error {
 		}
 	}
 
+	for _, table := range c.Background {
+		if strings.Count(table, ".") > 1 {
+			problems = append(problems, fmt.Errorf("- background entry %q must name tables, like jobs or worker.*", table))
+		}
+	}
+
 	for _, pattern := range slices.Concat(c.Ignore, c.Background) {
 		if _, err := path.Match(pattern, ""); err != nil {
 			problems = append(problems, fmt.Errorf("- %q is not a valid pattern", pattern))

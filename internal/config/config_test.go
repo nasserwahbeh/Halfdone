@@ -201,6 +201,10 @@ func TestLoadExplainsMistakes(t *testing.T) {
 			content: strings.Replace(systemConfig, "resume: nothing", "resume: later", 1),
 			want:    []string{"resume must be same, nothing"},
 		},
+		"columns in background": {
+			content: strings.Replace(systemConfig, "background: [workers]", `background: ["workflow.*.*"]`, 1),
+			want:    []string{`background entry "workflow.*.*" must name tables`},
+		},
 		"no copies": {
 			content: strings.Replace(systemConfig, "copies: 3", "copies: 0", 1),
 			want:    []string{"copies must be at least 1"},
