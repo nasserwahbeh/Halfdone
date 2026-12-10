@@ -215,7 +215,9 @@ explain this and the other decisions.
 - It strikes right after a commit, by which time a write the app already sent on another connection lands anyway. A
   race between two connections of one process shows up at the steps that call other services, not at the commits.
 - It wants a PostgreSQL server to itself. Outside an explicit transaction, whether a statement wrote is read from a
-  counter that covers the whole server, so two experiments at once can mistake each other's writes for their own.
+  counter that covers the whole server, so two experiments at once can mistake each other's writes for their own. The
+  app's own other connections do the same: a read that runs while one of them commits is taken for a step, and later
+  runs may report that step as never reached.
 - It sees PostgreSQL and the calls sent to its stand-in service. Files, Redis and queues are not compared.
 - A column that changes on its own is not compared. The report lists every column this applies to.
 - It reads whole tables into memory, so give it a small test database.
