@@ -27,3 +27,6 @@ outside:
       path: /charges
       status: 200
       body: '{"id": "charge_1"}'
+
+# A system of several processes, such as a workflow engine and its workers, lists them under processes: instead of
+# app:, and can try kill and disconnect at each step as well as crash. See the README.
