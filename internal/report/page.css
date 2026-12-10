@@ -235,6 +235,11 @@ input:checked + .node {
     white-space: nowrap;
 }
 
+.fault {
+    color: var(--quiet);
+    font-weight: 400;
+}
+
 .aftermath {
     display: grid;
     grid-template-rows: 0fr;

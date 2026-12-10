@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nasserwahbeh/halfdone/internal/config"
 	"github.com/nasserwahbeh/halfdone/internal/experiment"
 	"github.com/nasserwahbeh/halfdone/internal/state"
 	"github.com/nasserwahbeh/halfdone/internal/timeline"
@@ -26,6 +27,51 @@ func TestTerminalDescribesDamage(t *testing.T) {
 
 	if output.String() != damagedOutput {
 		t.Errorf("printed:\n%s\nwant:\n%s", output.String(), damagedOutput)
+	}
+}
+
+const faultsOutput = `Healthy run 202 Accepted
+1 permanent step across front, worker, each tried with crash and kill
+
+ 1  POST /charges · worker
+    crash       ✓ recovered
+    kill        ✗ damaged
+                  POST /charges happened twice instead of once
+
+The system did not recover from 1 of 2 crashes.
+`
+
+func TestTerminalGroupsFaultsUnderTheirStep(t *testing.T) {
+	charge := timeline.Moment{Kind: timeline.Outside, Process: "worker", Steps: []string{"POST /charges"}}
+	findings := experiment.Findings{
+		HealthyRun: experiment.HealthyRun{
+			Answer:    "202 Accepted",
+			Moments:   []timeline.Moment{charge},
+			Faults:    []config.Fault{config.Crash, config.Kill},
+			Processes: []string{"front", "worker"},
+		},
+		Crashes: []experiment.Crash{
+			{Number: 1, Moment: charge, Fault: config.Crash, Outcome: experiment.Recovered},
+			{
+				Number: 1, Moment: charge, Fault: config.Kill, Process: "worker", Outcome: experiment.Damaged,
+				Comparison: state.Comparison{Calls: []state.CallDifference{{Call: "POST /charges", Count: 2, Expected: 1}}},
+			},
+		},
+	}
+
+	var output strings.Builder
+
+	terminal := NewTerminal(&output, false)
+	terminal.ObserveHealthyRun(findings.HealthyRun)
+
+	for _, crash := range findings.Crashes {
+		terminal.ObserveCrash(crash)
+	}
+
+	terminal.PrintVerdict(findings)
+
+	if output.String() != faultsOutput {
+		t.Errorf("printed:\n%s\nwant:\n%s", output.String(), faultsOutput)
 	}
 }
 
