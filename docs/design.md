@@ -48,3 +48,43 @@ it refuses connections to any other database.
 The app is started in its own process group, or in a job object on Windows, so that a command such as `npm start` dies
 together with everything it launched. After the kill, halfdone waits until PostgreSQL has closed every connection, because
 only then are unfinished transactions rolled back and their locks released.
+
+## Systems of processes
+
+A workflow engine is rarely one process. An API takes the request, workers run the steps, and an engine may hand out the
+work, all of them sharing one database and finishing after the answer has been sent. Each process gets its own proxy and
+stand-in ports, counted up from the first, so every commit and call is known to come from one of them.
+
+Three faults are tried at each step, each in a run of its own:
+
+- **crash** stops every process at once, like a power cut, and starts them all again in order.
+- **kill** stops only the process that took the step. The others keep running, so an engine has to notice that a worker
+  is gone and hand its work to the one that comes back.
+- **disconnect** cuts every connection of the process that took the step and lets it live on, after `outage` if one is
+  set. The COMMIT has landed, but the process hears only that its connection broke, so whatever it does next is a guess.
+  Retrying blindly applies the step twice; this is the fault that catches that.
+
+A process that exits on its own after a fault is started again, as a supervisor would.
+
+## Finding a step again
+
+With several processes or copies of the action, steps do not happen in the same order twice. A step is named by its
+signature: what it did, with every literal replaced, and which process did it. A crash is aimed at the nth time a step
+with that signature happens, which finds the same step in a run where others took theirs in between. When a run never
+gets there, it is tried twice more before it counts as unreached.
+
+## Steps the system takes on its own
+
+Engines write while nothing is happening: heartbeats, leases, polls. Before the action, halfdone watches the started
+system for `idle` and leaves out every step it sees, both as a crash point and as a reason to keep waiting for quiet.
+`background` names tables whose writes never count, for anything that only happens now and then.
+
+Work that ends after the answer is waited for with `done`, a query that returns true once the action has finished. A
+system that never gets there after a fault is stuck, even if every process came back up.
+
+## Asking before a COMMIT
+
+The commit counter says that some transaction wrote something, not which one, and an engine is never quiet enough for
+that to be enough. When a client sends COMMIT with nothing else under way, the proxy holds it back and asks PostgreSQL
+whether that connection's transaction has been given an id, which only happens once it writes. Only then does the COMMIT
+go through. Statements outside an explicit transaction still rely on the counter.
