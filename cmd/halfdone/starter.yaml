@@ -1,4 +1,4 @@
-# The database your app uses. halfdone copies it and never writes to the original.
+# The database your app uses. Halfdone copies it and never writes to the original.
 database: postgres://postgres:postgres@127.0.0.1:5432/shop
 
 app:
@@ -10,7 +10,7 @@ app:
     PAYMENTS_URL: "{{outside}}"
   ready: http://127.0.0.1:8000/health
 
-# The thing to test. halfdone delivers it, crashes the app, restarts it, and delivers it again.
+# The thing to test. Halfdone delivers it, crashes the app, restarts it, and delivers it again.
 action:
   request:
     method: POST

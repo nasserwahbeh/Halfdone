@@ -12,7 +12,7 @@ import (
 
 const killedExitCode = 1
 
-// processGroup is a job object that holds the app and its children, and kills them all if halfdone itself dies.
+// processGroup is a job object that holds the app and its children, and kills them all if Halfdone itself dies.
 type processGroup windows.Handle
 
 // startInGroup starts the process suspended so that it cannot create children before it belongs to the job.

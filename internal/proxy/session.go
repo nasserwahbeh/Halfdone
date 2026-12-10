@@ -288,7 +288,7 @@ func refuseDatabase(client net.Conn, requested, allowed string) {
 	refusal := pgproto3.ErrorResponse{
 		Severity: "FATAL",
 		Code:     "3D000",
-		Message:  fmt.Sprintf("halfdone only carries connections to %q, not %q", allowed, requested),
+		Message:  fmt.Sprintf("Halfdone only carries connections to %q, not %q", allowed, requested),
 	}
 
 	encoded, err := refusal.Encode(nil)

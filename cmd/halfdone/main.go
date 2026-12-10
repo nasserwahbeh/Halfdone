@@ -26,7 +26,7 @@ const (
 	defaultConfigPath = "halfdone.yaml"
 	newFileMode       = 0o644
 
-	usage = `halfdone pulls the plug on your app after every permanent step of an action,
+	usage = `Halfdone pulls the plug on your app after every permanent step of an action,
 then checks that a retry puts everything right.
 
 Usage:

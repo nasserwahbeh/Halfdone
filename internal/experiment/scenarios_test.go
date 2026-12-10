@@ -175,7 +175,7 @@ func serveScenario(name string) {
 	)))
 }
 
-// serveThroughChild starts the app as a grandchild of halfdone, the way package runners do.
+// serveThroughChild starts the app as a grandchild of Halfdone, the way package runners do.
 func serveThroughChild() {
 	child := exec.Command(os.Args[0])
 	child.Env = append(os.Environ(), childVariable+"=")

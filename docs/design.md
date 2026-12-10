@@ -17,7 +17,7 @@ nothing is withheld from it. It cannot have committed anything yet either.
 ## Noticing a commit
 
 The command tag says whether an `INSERT` touched any rows. It says nothing about a `SELECT` that calls a function that
-writes. For those, halfdone asks PostgreSQL for `pg_snapshot_xmax` before and after. It moves whenever a transaction that
+writes. For those, Halfdone asks PostgreSQL for `pg_snapshot_xmax` before and after. It moves whenever a transaction that
 wrote something finishes. Other activity on the server moves it as well, so use a server that is otherwise idle.
 
 ## Comparing two databases
@@ -31,7 +31,7 @@ Two correct runs never produce identical databases. Three rules remove the diffe
    id copied into a JSON document would look like damage. Moving the sequences makes such columns differ between the two
    healthy runs, and rule 2 takes care of them.
 
-If the two healthy runs still disagree, the action does not do the same thing twice and no crash could be judged. halfdone
+If the two healthy runs still disagree, the action does not do the same thing twice and no crash could be judged. Halfdone
 stops and names the tables.
 
 When a parent row is wrong, its children would be reported too, since they point to a different row than they should. They
@@ -46,7 +46,7 @@ it refuses connections to any other database.
 ## Killing the app
 
 The app is started in its own process group, or in a job object on Windows, so that a command such as `npm start` dies
-together with everything it launched. After the kill, halfdone waits until PostgreSQL has closed every connection, because
+together with everything it launched. After the kill, Halfdone waits until PostgreSQL has closed every connection, because
 only then are unfinished transactions rolled back and their locks released.
 
 ## Systems of processes
@@ -75,7 +75,7 @@ gets there, it is tried twice more before it counts as unreached.
 
 ## Steps the system takes on its own
 
-Engines write while nothing is happening: heartbeats, leases, polls. Before the action, halfdone watches the started
+Engines write while nothing is happening: heartbeats, leases, polls. Before the action, Halfdone watches the started
 system for `idle` and leaves out every step it sees, both as a crash point and as a reason to keep waiting for quiet.
 `background` names tables whose writes never count, for anything that only happens now and then.
 
