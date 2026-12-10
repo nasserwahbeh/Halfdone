@@ -142,8 +142,17 @@ func (l *laboratory) tryCrash(
 	processes, err := l.startFleet(ctx)
 	defer func() { err = errors.Join(err, l.killFleet(ctx, processes)) }()
 
+	// A system that started twice in the healthy runs and fails to start now, before anything was crashed, tells
+	// nothing about this step. It is not tried rather than ending the whole experiment.
 	if err != nil {
-		return Crash{}, err
+		if ctx.Err() != nil {
+			return Crash{}, err
+		}
+
+		crash.Outcome = Unreached
+		crash.Problem = fmt.Sprintf("the system did not start for this run: %v", err)
+
+		return crash, nil
 	}
 
 	if err := line.Open(ctx); err != nil {

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,10 +16,12 @@ import (
 )
 
 const (
-	scenarioVariable = "HALFDONE_TEST_SCENARIO"
-	databaseVariable = "DATABASE_URL"
-	outsideVariable  = "OUTSIDE_URL"
-	addressVariable  = "APP_ADDRESS"
+	startCountVariable   = "HALFDONE_TEST_START_COUNT"
+	failingStartVariable = "HALFDONE_TEST_FAILING_START"
+	scenarioVariable     = "HALFDONE_TEST_SCENARIO"
+	databaseVariable     = "DATABASE_URL"
+	outsideVariable      = "OUTSIDE_URL"
+	addressVariable      = "APP_ADDRESS"
 
 	testSchema = `
 		create table accounts (name text primary key, balance integer not null);
@@ -148,6 +151,8 @@ type executor interface {
 func serveScenario(name string) {
 	ctx := context.Background()
 
+	refuseCountedStart()
+
 	pool, err := pgxpool.New(ctx, os.Getenv(databaseVariable))
 	if err != nil {
 		log.Fatal(err)
@@ -173,6 +178,31 @@ func serveScenario(name string) {
 			}
 		},
 	)))
+}
+
+// refuseCountedStart counts the app's starts in a file and exits on the one HALFDONE_TEST_FAILING_START names, like an
+// app whose container could not reach the database once.
+func refuseCountedStart() {
+	path := os.Getenv(startCountVariable)
+	if path == "" {
+		return
+	}
+
+	content, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Fatal(err)
+	}
+
+	count, _ := strconv.Atoi(string(content))
+	count++
+
+	if err := os.WriteFile(path, []byte(strconv.Itoa(count)), 0o600); err != nil {
+		log.Fatal(err)
+	}
+
+	if strconv.Itoa(count) == os.Getenv(failingStartVariable) {
+		log.Fatalf("refusing start %d", count)
+	}
 }
 
 // serveThroughChild starts the app as a grandchild of Halfdone, the way package runners do.

@@ -139,6 +139,31 @@ func TestConductKillsTheWholeProcessTree(t *testing.T) {
 	}
 }
 
+func TestConductGoesOnWhenTheSystemFailsToStartOnce(t *testing.T) {
+	serverURL := createSourceDatabase(t)
+	settings := loadScenario(t, serverURL, "two separate writes")
+	settings.App.Env[startCountVariable] = filepath.Join(t.TempDir(), "starts")
+	settings.App.Env[failingStartVariable] = "3"
+
+	findings, err := Conduct(t.Context(), settings, silentObserver{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	outcomes := make([]Outcome, 0, len(findings.Crashes))
+	for _, crash := range findings.Crashes {
+		outcomes = append(outcomes, crash.Outcome)
+	}
+
+	if !slices.Equal(outcomes, []Outcome{Unreached, Damaged}) {
+		t.Fatalf("outcomes are %v", outcomes)
+	}
+
+	if problem := findings.Crashes[0].Problem; !strings.Contains(problem, "did not start for this run") {
+		t.Errorf("the first crash explains %q", problem)
+	}
+}
+
 func TestConductCleansUpWhenInterrupted(t *testing.T) {
 	serverURL := createSourceDatabase(t)
 	ctx, cancel := context.WithCancel(t.Context())
