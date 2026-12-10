@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +24,8 @@ const (
 	statusIdle = 'I'
 )
 
+var commitPattern = regexp.MustCompile(`(?i)^\s*(?:commit|end)(?:\s+(?:work|transaction))?\s*;?\s*$`)
+
 type effect int
 
 const (
@@ -43,6 +46,10 @@ type transaction struct {
 	statements   []string
 	strongest    effect
 	wasDiscarded bool
+	// isChecked is set when PostgreSQL was asked, just before the COMMIT, whether the transaction had written anything,
+	// and hasWritten holds its answer. It settles what a command tag leaves open.
+	isChecked  bool
+	hasWritten bool
 }
 
 // add keeps the statements that best explain the transaction: the writes, or while there are none, possible writes.
@@ -72,6 +79,33 @@ type conversation struct {
 
 func newConversation() *conversation {
 	return &conversation{prepared: map[string]string{}, portals: map[string]string{}}
+}
+
+// isCommitAhead reports whether a message is a COMMIT sent while nothing else is under way, so that the server is
+// waiting inside the transaction and can be asked what it has written.
+func (c *conversation) isCommitAhead(message frame) bool {
+	if message.kind() != messageQuery {
+		return false
+	}
+
+	var query pgproto3.Query
+	if err := query.Decode(message.body()); err != nil {
+		return false
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return len(c.exchanges) == 0 && commitPattern.MatchString(query.String)
+}
+
+// noteWriteCheck keeps PostgreSQL's answer to whether the transaction about to commit has written anything.
+func (c *conversation) noteWriteCheck(hasWritten bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.current.isChecked = true
+	c.current.hasWritten = hasWritten
 }
 
 func (c *conversation) observeRequest(message frame) error {

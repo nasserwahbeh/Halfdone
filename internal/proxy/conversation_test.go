@@ -135,6 +135,34 @@ func TestConversationOnlyHoldsFinishedExchanges(t *testing.T) {
 	}
 }
 
+func TestConversationFindsCommitsItCanAskAbout(t *testing.T) {
+	played := &script{t: t, conversation: newConversation()}
+	played.query("begin", statusInTransaction, "BEGIN")
+	played.query("select id from jobs for update skip locked", statusInTransaction, "SELECT 1")
+
+	for statement, want := range map[string]bool{"COMMIT": true, " end work ; ": true, "commit and chain": false} {
+		if got := played.conversation.isCommitAhead(encode(t, &pgproto3.Query{String: statement})); got != want {
+			t.Errorf("%q is a commit to ask about: %v, want %v", statement, got, want)
+		}
+	}
+
+	played.conversation.noteWriteCheck(false)
+	played.query("commit", statusIdle, "COMMIT")
+
+	if !played.committed.isChecked || played.committed.hasWritten {
+		t.Errorf("the committed transaction is %+v", played.committed)
+	}
+}
+
+func TestConversationDoesNotAskWhileStatementsAreUnderWay(t *testing.T) {
+	played := &script{t: t, conversation: newConversation()}
+	played.request(&pgproto3.Query{String: "insert into orders"})
+
+	if played.conversation.isCommitAhead(encode(t, &pgproto3.Query{String: "commit"})) {
+		t.Error("asked about a commit while an insert was still running")
+	}
+}
+
 // script plays both sides of a connection and remembers the last transaction that was committed.
 type script struct {
 	t            *testing.T

@@ -198,7 +198,11 @@ func (l *laboratory) resetWorld(ctx context.Context) error {
 func (l *laboratory) beginTimeline(pullAt int) *timeline.Timeline {
 	line := timeline.New(l.server.CountCommits, pullAt)
 
-	l.proxy.SetStage(proxy.Stage{Database: l.server.WorkspaceName(), Timeline: line})
+	l.proxy.SetStage(proxy.Stage{
+		Database:    l.server.WorkspaceName(),
+		Timeline:    line,
+		CheckWrites: l.server.CheckWrites,
+	})
 
 	if l.outside != nil {
 		l.outside.SetTimeline(line)
