@@ -1,0 +1,35 @@
+database: postgres://postgres:postgres@127.0.0.1:54320/langgraph
+
+app:
+  command: [python, agent.py]
+  env:
+    DATABASE_URL: "{{database}}"
+    SERVICES_URL: "{{outside}}"
+  ready: http://127.0.0.1:8200/health
+
+action:
+  request:
+    method: POST
+    url: http://127.0.0.1:8200/reports/r-1
+    headers:
+      Content-Type: application/json
+    body: '{"topic": "crash recovery in agent runtimes"}'
+
+done: select exists (select from reports where id = 'r-1')
+faults: [crash, disconnect]
+
+# LangGraph's own bookkeeping differs from run to run even when nothing went wrong, so only what the agent leaves
+# behind is compared: the reports table and the calls it made.
+ignore: ["checkpoint*.*"]
+
+outside:
+  listen: 127.0.0.1:9000
+  replies:
+    - method: POST
+      path: /search
+      status: 200
+      body: '{"results": ["https://example.com/a", "https://example.com/b"]}'
+    - method: POST
+      path: /complete
+      status: 200
+      body: '{"text": "Durable agents survive crashes when every step is saved."}'

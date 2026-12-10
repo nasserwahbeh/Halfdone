@@ -1,0 +1,27 @@
+database: postgres://postgres:postgres@127.0.0.1:54320/langgraph
+
+app:
+  command: [python, parallel.py]
+  env:
+    DATABASE_URL: "{{database}}"
+    SERVICES_URL: "{{outside}}"
+  ready: http://127.0.0.1:8201/health
+
+action:
+  request:
+    method: POST
+    url: http://127.0.0.1:8201/runs/p-1
+    headers:
+      Content-Type: application/json
+    body: '{"text": "Ship the crash tests on Friday."}'
+
+done: select exists (select from runs where id = 'p-1')
+ignore: ["checkpoint*.*"]
+
+outside:
+  listen: 127.0.0.1:9000
+  replies:
+    - method: POST
+      path: /review
+      status: 200
+      body: '{"text": "Looks right."}'
