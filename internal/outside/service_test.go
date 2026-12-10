@@ -12,7 +12,7 @@ import (
 )
 
 func TestServiceCountsWhatTookEffect(t *testing.T) {
-	service, server := startService(t, 0)
+	service, server := startService(t, timeline.Target{})
 
 	send(t, server, http.MethodGet, "/charges", "")
 	send(t, server, http.MethodPost, "/charges", "")
@@ -34,7 +34,7 @@ func TestServiceCountsWhatTookEffect(t *testing.T) {
 }
 
 func TestServiceAnswersWithMatchingReply(t *testing.T) {
-	_, server := startService(t, 0)
+	_, server := startService(t, timeline.Target{})
 
 	if status, body := send(t, server, http.MethodPost, "/charges", ""); status != http.StatusCreated || body != "charged" {
 		t.Errorf("got %d %q", status, body)
@@ -46,7 +46,8 @@ func TestServiceAnswersWithMatchingReply(t *testing.T) {
 }
 
 func TestServiceAcceptsTheCallItNeverAnswers(t *testing.T) {
-	service, server := startService(t, 1)
+	charge := timeline.Moment{Kind: timeline.Outside, Process: "app", Steps: []string{"POST /charges"}}
+	service, server := startService(t, timeline.Target{Signature: charge.Signature(), Occurrence: 1})
 
 	response, err := server.Client().Post(server.URL+"/charges", "text/plain", strings.NewReader("10"))
 	if err == nil {
@@ -59,18 +60,18 @@ func TestServiceAcceptsTheCallItNeverAnswers(t *testing.T) {
 	}
 }
 
-func startService(t *testing.T, pullAt int) (*Service, *httptest.Server) {
+func startService(t *testing.T, target timeline.Target) (*Service, *httptest.Server) {
 	t.Helper()
 
-	line := timeline.New(func(context.Context) (uint64, error) { return 0, nil }, pullAt)
+	line := timeline.New(func(context.Context) (uint64, error) { return 0, nil }, timeline.Plan{Target: target})
 	if err := line.Open(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 
-	replies := []Reply{{Method: http.MethodPost, Path: "/charges", Status: http.StatusCreated, Body: "charged"}}
-	service := &Service{replies: replies, line: line, calls: map[string]int{}, keys: map[string]bool{}}
+	service := newService([]Reply{{Method: http.MethodPost, Path: "/charges", Status: http.StatusCreated, Body: "charged"}})
+	service.SetTimeline(line)
 
-	server := httptest.NewServer(service)
+	server := httptest.NewServer(service.handlerFor("app"))
 	t.Cleanup(server.Close)
 
 	return service, server

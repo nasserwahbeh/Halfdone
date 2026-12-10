@@ -32,6 +32,8 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	case os.Getenv(childVariable) != "":
 		serveThroughChild()
+	case roles[scenario] != nil:
+		roles[scenario]()
 	default:
 		serveScenario(scenario)
 	}

@@ -4,12 +4,32 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"sync"
+	"time"
 
+	"github.com/nasserwahbeh/halfdone/internal/action"
 	"github.com/nasserwahbeh/halfdone/internal/app"
+	"github.com/nasserwahbeh/halfdone/internal/config"
 	"github.com/nasserwahbeh/halfdone/internal/proxy"
 	"github.com/nasserwahbeh/halfdone/internal/state"
 	"github.com/nasserwahbeh/halfdone/internal/timeline"
 )
+
+const donePollInterval = 50 * time.Millisecond
+
+var errNeverDone = errors.New("the action never finished")
+
+// fleet is every process of the system under test, running in the order they were started.
+type fleet struct {
+	running []*app.Process
+}
+
+// delivery is the first delivery of every copy of the action, which a crash run lets run in the background.
+type delivery struct {
+	finished chan struct{}
+	err      error
+}
 
 func (l *laboratory) observeHealthyRun(
 	ctx context.Context, shouldShiftSequences bool,
@@ -24,19 +44,16 @@ func (l *laboratory) observeHealthyRun(
 		}
 	}
 
-	line := l.beginTimeline(0)
+	line := l.beginTimeline(timeline.Plan{IsBackground: l.isBackground})
 
-	process, err := l.startApp(ctx)
+	processes, err := l.startFleet(ctx)
+	defer func() { err = errors.Join(err, l.killFleet(ctx, processes)) }()
+
 	if err != nil {
 		return healthyObservation{}, err
 	}
-	defer func() { err = errors.Join(err, l.killApp(ctx, process)) }()
 
-	if err := l.waitReady(ctx, process); err != nil {
-		return healthyObservation{}, err
-	}
-
-	observation.before, err = l.server.Capture(ctx)
+	observation.before, err = l.server.Capture(ctx, l.isIgnoredTable)
 	if err != nil {
 		return healthyObservation{}, err
 	}
@@ -45,13 +62,18 @@ func (l *laboratory) observeHealthyRun(
 		return healthyObservation{}, err
 	}
 
-	observation.answer, err = l.deliver(ctx)
+	observation.background, err = l.learnBackground(ctx, line)
 	if err != nil {
-		return healthyObservation{}, process.AddOutput(fmt.Errorf("deliver %s: %w", l.action, err))
+		return healthyObservation{}, err
 	}
 
-	if err := l.waitQuiet(ctx, line); err != nil {
-		return healthyObservation{}, err
+	observation.answer, err = l.deliverAll(ctx, l.actions, false)
+	if err != nil {
+		return healthyObservation{}, processes.addOutput(err)
+	}
+
+	if err := l.waitFinished(ctx, line); err != nil {
+		return healthyObservation{}, processes.addOutput(err)
 	}
 
 	observation.moments = line.Moments()
@@ -64,112 +86,145 @@ func (l *laboratory) observeHealthyRun(
 	return observation, nil
 }
 
-func (l *laboratory) crashAfter(
-	ctx context.Context, number int, moment timeline.Moment, expected state.State, rules state.Rules,
-) (Crash, error) {
-	crash := Crash{Number: number, Moment: moment}
+// learnBackground watches the system before the action, so that whatever it writes on its own, such as a heartbeat,
+// is not mistaken for a step of the action. The timeline leaves those steps out for the rest of the run; later runs
+// learn them once this one is over, since processes may still be consulting the laboratory now.
+func (l *laboratory) learnBackground(ctx context.Context, line *timeline.Timeline) ([]timeline.Moment, error) {
+	select {
+	case <-ctx.Done():
+		return nil, fmt.Errorf("watch the idle system: %w", ctx.Err())
+	case <-time.After(l.idle):
+	}
 
-	err := l.pullPlug(ctx, number)
-	if errors.Is(err, errUnreached) {
-		crash.Outcome = Unreached
-		crash.Problem = err.Error()
+	return line.LearnBackground(), nil
+}
+
+// rememberBackground makes later runs leave out what one run learned the system does on its own.
+func (l *laboratory) rememberBackground(learned []timeline.Moment) {
+	for _, moment := range learned {
+		l.background[moment.Signature()] = true
+	}
+}
+
+// crashAt tries a crash a few times when other processes or copies can take a different path in each run.
+func (l *laboratory) crashAt(
+	ctx context.Context, crash Crash, target timeline.Target, expected state.State, rules state.Rules,
+) (Crash, error) {
+	for attempt := 1; ; attempt++ {
+		tried, err := l.tryCrash(ctx, crash, target, expected, rules)
+		if err != nil || tried.Outcome != Unreached || attempt >= l.attempts {
+			return tried, err
+		}
+	}
+}
+
+// tryCrash runs the action until the target moment, does what the fault calls for, lets the system recover, and
+// compares what it is left with.
+func (l *laboratory) tryCrash(
+	ctx context.Context, crash Crash, target timeline.Target, expected state.State, rules state.Rules,
+) (judged Crash, err error) {
+	if err := l.resetWorld(ctx); err != nil {
+		return Crash{}, err
+	}
+
+	scope := timeline.Culprit
+	if crash.Fault == config.Crash {
+		scope = timeline.Everyone
+	}
+
+	line := l.beginTimeline(timeline.Plan{Target: target, Scope: scope, IsBackground: l.isBackground})
+
+	processes, err := l.startFleet(ctx)
+	defer func() { err = errors.Join(err, l.killFleet(ctx, processes)) }()
+
+	if err != nil {
+		return Crash{}, err
+	}
+
+	if err := line.Open(ctx); err != nil {
+		return Crash{}, err
+	}
+
+	deliveryCtx, cancelDelivery := context.WithCancel(ctx)
+	defer cancelDelivery()
+
+	delivered := l.deliverInBackground(deliveryCtx)
+
+	if problem := l.waitForTarget(ctx, line, delivered); problem != nil {
+		if errors.Is(problem, errUnreached) {
+			crash.Outcome = Unreached
+			crash.Problem = processes.addOutput(problem).Error()
+
+			return crash, nil
+		}
+
+		return Crash{}, problem
+	}
+
+	crash.Process = line.Culprit()
+
+	return l.recover(ctx, crash, line, processes, delivered, expected, rules)
+}
+
+// waitForTarget returns once the plug has been pulled, or with errUnreached when the action ended without getting
+// there.
+func (l *laboratory) waitForTarget(ctx context.Context, line *timeline.Timeline, delivered *delivery) error {
+	select {
+	case <-line.Frozen():
+		return nil
+	case <-delivered.finished:
+	}
+
+	deliveryErr := delivered.err
+
+	err := l.waitFinished(ctx, line)
+
+	switch {
+	case line.IsFrozen():
+		return nil
+	case err != nil && !errors.Is(err, timeline.ErrNeverQuiet) && !errors.Is(err, errNeverDone):
+		return err
+	case deliveryErr != nil:
+		return fmt.Errorf("%w: %w", errUnreached, deliveryErr)
+	case err != nil:
+		return fmt.Errorf("%w: %w", errUnreached, err)
+	default:
+		return errUnreached
+	}
+}
+
+// recover does what the fault calls for, delivers whatever is to be delivered after a crash, waits for the system to
+// finish, and compares.
+func (l *laboratory) recover(
+	ctx context.Context, crash Crash, line *timeline.Timeline, processes *fleet, delivered *delivery,
+	expected state.State, rules state.Rules,
+) (Crash, error) {
+	if problem, err := l.applyFault(ctx, crash, line, processes); err != nil || problem != nil {
+		if err != nil {
+			return Crash{}, err
+		}
+
+		crash.Outcome = Stuck
+		crash.Problem = problem.Error()
 
 		return crash, nil
 	}
 
-	if err != nil {
-		return Crash{}, err
+	l.awaitDelivery(ctx, delivered)
+
+	if len(l.resume) > 0 {
+		crash.Answer, _ = l.deliverAll(ctx, l.resume, true)
 	}
 
-	return l.recoverFrom(ctx, crash, expected, rules)
-}
-
-// pullPlug runs the action until the given moment and kills the app before it can hear that the moment happened.
-func (l *laboratory) pullPlug(ctx context.Context, number int) (err error) {
-	if err := l.resetWorld(ctx); err != nil {
-		return err
-	}
-
-	line := l.beginTimeline(number)
-
-	process, err := l.startApp(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, l.killApp(ctx, process)) }()
-
-	if err := l.waitReady(ctx, process); err != nil {
-		return err
-	}
-
-	if err := line.Open(ctx); err != nil {
-		return err
-	}
-
-	deliveryCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	delivery := make(chan error, 1)
-
-	go func() {
-		_, err := l.deliver(deliveryCtx)
-		delivery <- err
-	}()
-
-	var deliveryErr error
-
-	select {
-	case <-line.Frozen():
-		return nil
-	case deliveryErr = <-delivery:
-	}
-
-	if err := l.waitQuiet(ctx, line); err != nil {
-		return err
-	}
-
-	if line.IsFrozen() {
-		return nil
-	}
-
-	if deliveryErr != nil {
-		return process.AddOutput(fmt.Errorf("%w: %w", errUnreached, deliveryErr))
-	}
-
-	return errUnreached
-}
-
-// recoverFrom starts the app again on whatever the crash left behind, delivers the action again, and compares.
-func (l *laboratory) recoverFrom(
-	ctx context.Context, crash Crash, expected state.State, rules state.Rules,
-) (recovered Crash, err error) {
-	line := l.beginTimeline(0)
-
-	process, err := l.startApp(ctx)
-	if err != nil {
-		return Crash{}, err
-	}
-	defer func() { err = errors.Join(err, l.killApp(ctx, process)) }()
-
-	if err := l.waitReady(ctx, process); err != nil {
+	if err := l.waitFinished(ctx, line); err != nil {
 		if ctx.Err() != nil {
 			return Crash{}, err
 		}
 
 		crash.Outcome = Stuck
-		crash.Problem = err.Error()
+		crash.Problem = processes.addOutput(err).Error()
 
 		return crash, nil
-	}
-
-	if err := line.Open(ctx); err != nil {
-		return Crash{}, err
-	}
-
-	crash.Answer = l.redeliver(ctx)
-
-	if err := l.waitQuiet(ctx, line); err != nil {
-		return Crash{}, err
 	}
 
 	actual, err := l.captureState(ctx)
@@ -187,6 +242,79 @@ func (l *laboratory) recoverFrom(
 	return crash, nil
 }
 
+// applyFault returns a problem when a process does not come back, and an error when the experiment cannot go on.
+func (l *laboratory) applyFault(
+	ctx context.Context, crash Crash, line *timeline.Timeline, processes *fleet,
+) (problem, err error) {
+	switch crash.Fault {
+	case config.Kill:
+		position := slices.IndexFunc(l.processes, func(process app.Settings) bool { return process.Name == crash.Process })
+		if position < 0 {
+			return nil, fmt.Errorf("no process is called %q", crash.Process)
+		}
+
+		backends := l.proxy.Backends(crash.Process)
+		if err := l.killProcess(ctx, processes.running[position]); err != nil {
+			return nil, err
+		}
+
+		if err := l.waitGone(ctx, backends); err != nil {
+			return nil, err
+		}
+
+		line.Thaw()
+
+		return l.restartProcess(ctx, processes, position), nil
+	case config.Disconnect:
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("wait out the outage: %w", ctx.Err())
+		case <-time.After(l.outage):
+		}
+
+		line.Thaw()
+
+		return l.restartExited(ctx, processes), nil
+	default:
+		if err := l.killFleet(ctx, processes); err != nil {
+			return nil, err
+		}
+
+		line.Thaw()
+
+		restarted, err := l.startFleet(ctx)
+		processes.running = restarted.running
+
+		if ctx.Err() != nil {
+			return nil, err
+		}
+
+		return err, nil
+	}
+}
+
+// restartExited starts again any process that stopped on its own, as a supervisor would.
+func (l *laboratory) restartExited(ctx context.Context, processes *fleet) error {
+	for position, process := range processes.running {
+		if !process.HasExited() {
+			continue
+		}
+
+		if problem := l.restartProcess(ctx, processes, position); problem != nil {
+			return problem
+		}
+	}
+
+	return nil
+}
+
+func (l *laboratory) restartProcess(ctx context.Context, processes *fleet, position int) error {
+	process, err := l.startProcess(ctx, l.processes[position])
+	processes.running[position] = process
+
+	return err
+}
+
 func (l *laboratory) resetWorld(ctx context.Context) error {
 	if l.outside != nil {
 		l.outside.Forget()
@@ -195,8 +323,8 @@ func (l *laboratory) resetWorld(ctx context.Context) error {
 	return l.server.ResetWorkspace(ctx)
 }
 
-func (l *laboratory) beginTimeline(pullAt int) *timeline.Timeline {
-	line := timeline.New(l.server.CountCommits, pullAt)
+func (l *laboratory) beginTimeline(plan timeline.Plan) *timeline.Timeline {
+	line := timeline.New(l.server.CountCommits, plan)
 
 	l.proxy.SetStage(proxy.Stage{
 		Database:    l.server.WorkspaceName(),
@@ -211,63 +339,184 @@ func (l *laboratory) beginTimeline(pullAt int) *timeline.Timeline {
 	return line
 }
 
-func (l *laboratory) startApp(ctx context.Context) (*app.Process, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("start the app: %w", err)
+// startFleet starts every process in order and waits for each to be ready before starting the next. The fleet it
+// returns holds whatever was started, even when a later process failed.
+func (l *laboratory) startFleet(ctx context.Context) (*fleet, error) {
+	started := &fleet{running: make([]*app.Process, len(l.processes))}
+
+	for position, settings := range l.processes {
+		process, err := l.startProcess(ctx, settings)
+		started.running[position] = process
+
+		if err != nil {
+			return started, err
+		}
 	}
 
-	return app.Start(l.app)
+	return started, nil
 }
 
-func (l *laboratory) waitReady(ctx context.Context, process *app.Process) error {
-	ctx, cancel := context.WithTimeout(ctx, l.timeout)
+func (l *laboratory) startProcess(ctx context.Context, settings app.Settings) (*app.Process, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("start the %s: %w", settings.Name, err)
+	}
+
+	process, err := app.Start(settings)
+	if err != nil {
+		return nil, err
+	}
+
+	readyCtx, cancel := context.WithTimeout(ctx, l.timeout)
 	defer cancel()
 
-	return process.WaitReady(ctx)
+	return process, process.WaitReady(readyCtx)
 }
 
-// killApp also waits for PostgreSQL to notice, because it rolls back unfinished work only then.
-func (l *laboratory) killApp(ctx context.Context, process *app.Process) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
-	defer cancel()
+// killFleet kills every process, last started first, and waits for PostgreSQL to notice, because it rolls back
+// unfinished work only then.
+func (l *laboratory) killFleet(ctx context.Context, processes *fleet) error {
+	if processes == nil {
+		return nil
+	}
 
-	if err := process.Kill(ctx); err != nil {
+	var problems []error
+
+	for _, process := range slices.Backward(processes.running) {
+		problems = append(problems, l.killProcess(ctx, process))
+	}
+
+	if err := errors.Join(problems...); err != nil {
 		return err
 	}
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
 
 	return l.server.WaitDisconnected(ctx)
 }
 
-func (l *laboratory) deliver(ctx context.Context) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, l.timeout)
-	defer cancel()
-
-	return l.action.Deliver(ctx)
-}
-
-// redeliver does not fail when the app rejects the retry. An app may well answer "already done", and only what it
-// leaves behind says whether that was right.
-func (l *laboratory) redeliver(ctx context.Context) string {
-	ctx, cancel := context.WithTimeout(ctx, l.timeout)
-	defer cancel()
-
-	answer, err := l.action.Redeliver(ctx)
-	if answer == "" && err != nil {
-		return err.Error()
+func (l *laboratory) killProcess(ctx context.Context, process *app.Process) error {
+	if process == nil {
+		return nil
 	}
 
-	return answer
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+
+	return process.Kill(ctx)
 }
 
-func (l *laboratory) waitQuiet(ctx context.Context, line *timeline.Timeline) error {
+func (l *laboratory) waitGone(ctx context.Context, backends []uint32) error {
+	ctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
+	defer cancel()
+
+	return l.server.WaitGone(ctx, backends)
+}
+
+// deliverInBackground delivers every copy of the action and reports once all of them have been answered.
+func (l *laboratory) deliverInBackground(ctx context.Context) *delivery {
+	delivered := &delivery{finished: make(chan struct{})}
+
+	go func() {
+		defer close(delivered.finished)
+		_, delivered.err = l.deliverAll(ctx, l.actions, false)
+	}()
+
+	return delivered
+}
+
+// awaitDelivery lets the first delivery end before anything is delivered again, as a sender waits for its answer
+// before it retries.
+func (l *laboratory) awaitDelivery(ctx context.Context, delivered *delivery) {
 	ctx, cancel := context.WithTimeout(ctx, l.timeout)
 	defer cancel()
+
+	select {
+	case <-delivered.finished:
+	case <-ctx.Done():
+	}
+}
+
+// deliverAll delivers every action at the same time and returns the first one's answer. Redelivering keeps trying
+// until each is accepted and never fails, because an app may well answer "already done", and only what it leaves
+// behind says whether that was right.
+func (l *laboratory) deliverAll(ctx context.Context, actions []action.Action, isRedelivery bool) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, l.timeout)
+	defer cancel()
+
+	answers := make([]string, len(actions))
+	problems := make([]error, len(actions))
+
+	var deliveries sync.WaitGroup
+
+	for i, delivered := range actions {
+		deliveries.Go(func() {
+			if isRedelivery {
+				answers[i], problems[i] = delivered.Redeliver(ctx)
+				if answers[i] == "" && problems[i] != nil {
+					answers[i] = problems[i].Error()
+				}
+
+				problems[i] = nil
+
+				return
+			}
+
+			answers[i], problems[i] = delivered.Deliver(ctx)
+			if problems[i] != nil {
+				problems[i] = fmt.Errorf("deliver %s: %w", delivered, problems[i])
+			}
+		})
+	}
+
+	deliveries.Wait()
+
+	return answers[0], errors.Join(problems...)
+}
+
+// waitFinished waits until the done query says so, when there is one, and then until nothing changes any more. It
+// returns early when the plug is pulled.
+func (l *laboratory) waitFinished(ctx context.Context, line *timeline.Timeline) error {
+	ctx, cancel := context.WithTimeout(ctx, l.timeout)
+	defer cancel()
+
+	if l.done != "" {
+		if err := l.waitDone(ctx, line); err != nil {
+			return err
+		}
+	}
 
 	return line.WaitQuiet(ctx, l.settle)
 }
 
+func (l *laboratory) waitDone(ctx context.Context, line *timeline.Timeline) error {
+	ticker := time.NewTicker(donePollInterval)
+	defer ticker.Stop()
+
+	for {
+		if line.IsWaitingForThaw() {
+			return nil
+		}
+
+		isDone, err := l.server.IsDone(ctx, l.done)
+		if err != nil && ctx.Err() == nil {
+			return err
+		}
+
+		if isDone {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%w: %s did not become true in time", errNeverDone, l.done)
+		case <-ticker.C:
+		}
+	}
+}
+
 func (l *laboratory) captureState(ctx context.Context) (state.State, error) {
-	tables, err := l.server.Capture(ctx)
+	tables, err := l.server.Capture(ctx, l.isIgnoredTable)
 	if err != nil {
 		return state.State{}, err
 	}
@@ -278,4 +527,19 @@ func (l *laboratory) captureState(ctx context.Context) (state.State, error) {
 	}
 
 	return captured, nil
+}
+
+// addOutput appends what the processes printed last, which is often the real explanation.
+func (f *fleet) addOutput(problem error) error {
+	if f == nil {
+		return problem
+	}
+
+	for _, process := range f.running {
+		if process != nil {
+			problem = process.AddOutput(problem)
+		}
+	}
+
+	return problem
 }

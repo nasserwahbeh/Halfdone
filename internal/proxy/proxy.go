@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -23,27 +25,40 @@ type Stage struct {
 	CheckWrites func(ctx context.Context, backend uint32) (hasWritten, isKnown bool)
 }
 
+// Entrance is where one process connects. Every process gets its own, so that each commit is known to come from it.
+type Entrance struct {
+	Process string
+	Address string
+}
+
 // Proxy accepts PostgreSQL connections on behalf of a disposable copy of one database.
 type Proxy struct {
-	listener       net.Listener
+	listeners      []net.Listener
 	upstream       string
 	sourceDatabase string
 	sessions       sync.WaitGroup
 
-	mu    sync.Mutex
-	stage *Stage
+	mu       sync.Mutex
+	stage    *Stage
+	backends map[string]map[uint32]bool
 }
 
-// Listen opens a proxy for sourceDatabase on the PostgreSQL server at upstream.
-func Listen(address, upstream, sourceDatabase string) (*Proxy, error) {
-	listener, err := net.Listen("tcp", address)
-	if err != nil {
-		return nil, fmt.Errorf("listen for database connections: %w", err)
+// Listen opens a proxy for sourceDatabase on the PostgreSQL server at upstream, with one entrance per process.
+func Listen(entrances []Entrance, upstream, sourceDatabase string) (*Proxy, error) {
+	opened := &Proxy{upstream: upstream, sourceDatabase: sourceDatabase, backends: map[string]map[uint32]bool{}}
+
+	for _, entrance := range entrances {
+		listener, err := net.Listen("tcp", entrance.Address)
+		if err != nil {
+			return nil, errors.Join(
+				fmt.Errorf("listen for database connections from %s: %w", entrance.Process, err),
+				opened.Close(),
+			)
+		}
+
+		opened.listeners = append(opened.listeners, listener)
+		opened.sessions.Go(func() { opened.acceptConnections(listener, entrance.Process) })
 	}
-
-	opened := &Proxy{listener: listener, upstream: upstream, sourceDatabase: sourceDatabase}
-
-	opened.sessions.Go(opened.acceptConnections)
 
 	return opened, nil
 }
@@ -54,6 +69,15 @@ func (p *Proxy) SetStage(stage Stage) {
 	defer p.mu.Unlock()
 
 	p.stage = &stage
+	clear(p.backends)
+}
+
+// Backends returns the PostgreSQL process ids of every connection a process has made since the stage was set.
+func (p *Proxy) Backends(process string) []uint32 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return slices.Sorted(maps.Keys(p.backends[process]))
 }
 
 // Close stops accepting connections. Open sessions end when either side hangs up.
@@ -62,31 +86,34 @@ func (p *Proxy) Close() error {
 	p.stage = nil
 	p.mu.Unlock()
 
-	err := p.listener.Close()
-	p.sessions.Wait()
+	var problems []error
 
-	if err != nil && !errors.Is(err, net.ErrClosed) {
-		return fmt.Errorf("close proxy: %w", err)
+	for _, listener := range p.listeners {
+		if err := listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			problems = append(problems, fmt.Errorf("close proxy: %w", err))
+		}
 	}
 
-	return nil
+	p.sessions.Wait()
+
+	return errors.Join(problems...)
 }
 
-func (p *Proxy) acceptConnections() {
+func (p *Proxy) acceptConnections(listener net.Listener, process string) {
 	for {
-		client, err := p.listener.Accept()
+		client, err := listener.Accept()
 		if err != nil {
 			return
 		}
 
 		stage := p.currentStage()
-		if stage == nil || stage.Timeline.IsFrozen() {
+		if stage == nil || stage.Timeline.IsSevered(process) {
 			_ = client.Close()
 			continue
 		}
 
 		p.sessions.Go(func() {
-			p.serveClient(client, *stage)
+			p.serveClient(client, process, *stage)
 		})
 	}
 }
@@ -96,4 +123,15 @@ func (p *Proxy) currentStage() *Stage {
 	defer p.mu.Unlock()
 
 	return p.stage
+}
+
+func (p *Proxy) rememberBackend(process string, backend uint32) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.backends[process] == nil {
+		p.backends[process] = map[uint32]bool{}
+	}
+
+	p.backends[process][backend] = true
 }
