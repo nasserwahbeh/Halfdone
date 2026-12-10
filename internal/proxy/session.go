@@ -2,16 +2,24 @@ package proxy
 
 import (
 	"bufio"
+	"context"
+	"encoding/binary"
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/nasserwahbeh/halfdone/internal/timeline"
 )
 
-const encryptionRefused = 'N'
+const (
+	encryptionRefused  = 'N'
+	messageBackendKeys = 'K'
+	writeCheckTimeout  = 5 * time.Second
+)
 
 // session relays one client connection until either side hangs up or the plug is pulled.
 type session struct {
@@ -19,7 +27,9 @@ type session struct {
 	clientReader *bufio.Reader
 	server       net.Conn
 	line         *timeline.Timeline
+	checkWrites  func(ctx context.Context, backend uint32) (hasWritten, isKnown bool)
 	conversation *conversation
+	backend      atomic.Uint32
 }
 
 func (p *Proxy) serveClient(client net.Conn, stage Stage) {
@@ -69,6 +79,7 @@ func (p *Proxy) serveClient(client net.Conn, stage Stage) {
 		clientReader: clientReader,
 		server:       server,
 		line:         stage.Timeline,
+		checkWrites:  stage.CheckWrites,
 		conversation: newConversation(),
 	}
 	opened.relay()
@@ -108,6 +119,10 @@ func (s *session) relayRequests() {
 		message, err := readFrame(s.clientReader)
 		if err != nil || s.line.IsFrozen() {
 			return
+		}
+
+		if s.conversation.isCommitAhead(message) {
+			s.checkBeforeCommit()
 		}
 
 		if err := s.conversation.observeRequest(message); err != nil {
@@ -154,6 +169,8 @@ func (s *session) relayReplies() {
 			isHolding = isHolding || canHold
 		case messageErrorResponse:
 			s.conversation.observeError()
+		case messageBackendKeys:
+			s.rememberBackend(message.body())
 		case messageReadyForQuery:
 			if s.hasPulledPlug(message.body()[0]) {
 				return
@@ -188,11 +205,38 @@ func (s *session) relayReplies() {
 
 func (s *session) hasPulledPlug(status byte) bool {
 	committed, hasCommitted := s.conversation.finishExchange(status)
-	if !hasCommitted {
+	if !hasCommitted || (committed.isChecked && !committed.hasWritten) {
 		return s.line.IsFrozen()
 	}
 
-	return s.line.RecordTransaction(committed.statements, committed.strongest == changesRows)
+	isKnownWrite := committed.strongest == changesRows || committed.isChecked
+
+	return s.line.RecordTransaction(committed.statements, isKnownWrite)
+}
+
+// checkBeforeCommit asks PostgreSQL whether the transaction has written anything while the COMMIT is still held back,
+// which tells a SELECT that wrote apart from one that did not, even while other processes are busy writing.
+func (s *session) checkBeforeCommit() {
+	backend := s.backend.Load()
+	if s.checkWrites == nil || backend == 0 {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), writeCheckTimeout)
+	defer cancel()
+
+	if hasWritten, isKnown := s.checkWrites(ctx, backend); isKnown {
+		s.conversation.noteWriteCheck(hasWritten)
+	}
+}
+
+// rememberBackend notes the server process behind this connection, so that PostgreSQL can be asked about it.
+func (s *session) rememberBackend(body []byte) {
+	if len(body) < 4 {
+		return
+	}
+
+	s.backend.Store(binary.BigEndian.Uint32(body[:4]))
 }
 
 func (p *Proxy) forwardCancel(packet startupPacket) {

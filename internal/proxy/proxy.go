@@ -2,6 +2,7 @@
 package proxy
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -17,6 +18,9 @@ const dialTimeout = 10 * time.Second
 type Stage struct {
 	Database string
 	Timeline *timeline.Timeline
+	// CheckWrites asks PostgreSQL whether the open transaction of a server process has written anything. isKnown is
+	// false when it cannot tell.
+	CheckWrites func(ctx context.Context, backend uint32) (hasWritten, isKnown bool)
 }
 
 // Proxy accepts PostgreSQL connections on behalf of a disposable copy of one database.
