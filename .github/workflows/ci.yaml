@@ -81,7 +81,7 @@ jobs:
         with:
           node-version: 24
       - run: go install ./cmd/halfdone
-      - run: pip install --requirement examples/shop/requirements.txt
+      - run: pip install --requirement examples/shop/requirements.txt --requirement examples/durable/requirements.txt
       - run: npm ci && npm run check
         working-directory: examples/invoices
       - run: docker compose --file examples/compose.yaml up --detach --wait
@@ -89,6 +89,8 @@ jobs:
         run: |
           halfdone run -config examples/shop/fixed.yaml
           halfdone run -config examples/invoices/fixed.yaml
+      - name: Every bug planted in the workflow engine is caught
+        run: sh examples/durable/check.sh
       - name: The broken apps do not
         run: |
           for app in shop invoices; do
