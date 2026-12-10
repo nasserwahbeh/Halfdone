@@ -79,6 +79,11 @@ Engines write while nothing is happening: heartbeats, leases, polls. Before the 
 system for `idle` and leaves out every step it sees, both as a crash point and as a reason to keep waiting for quiet.
 `background` names tables whose writes never count, for anything that only happens now and then.
 
+A step seen while idle only because the commit counter moved is not trusted as much. A poll that matched no rows, on a
+server where another process happened to commit, looks just like a write. Such a step is left out later only when it
+again looks like a write for that reason alone; the same poll claiming a job, which its command tag or PostgreSQL says
+wrote, is still a step.
+
 Work that ends after the answer is waited for with `done`, a query that returns true once the action has finished. A
 system that never gets there after a fault is stuck, even if every process came back up.
 

@@ -99,10 +99,15 @@ func (l *laboratory) learnBackground(ctx context.Context, line *timeline.Timelin
 	return line.LearnBackground(), nil
 }
 
-// rememberBackground makes later runs leave out what one run learned the system does on its own.
+// rememberBackground makes later runs leave out what one run learned the system does on its own. A step that was only
+// inferred to write is left out only when it is inferred again, as the timeline does.
 func (l *laboratory) rememberBackground(learned []timeline.Moment) {
 	for _, moment := range learned {
-		l.background[moment.Signature()] = true
+		if moment.Inferred {
+			l.suspected[moment.Signature()] = true
+		} else {
+			l.background[moment.Signature()] = true
+		}
 	}
 }
 

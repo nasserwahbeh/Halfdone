@@ -57,6 +57,7 @@ type laboratory struct {
 
 	backgroundTables []string
 	background       map[string]bool
+	suspected        map[string]bool
 }
 
 // healthyObservation is what one undisturbed run looked like from start to end.
@@ -185,7 +186,8 @@ func (l *laboratory) countAttempts(run HealthyRun) int {
 
 // isBackground reports the steps that only write to tables the settings name as the system's own business.
 func (l *laboratory) isBackground(moment timeline.Moment) bool {
-	if l.background[moment.Signature()] {
+	signature := moment.Signature()
+	if l.background[signature] || (moment.Inferred && l.suspected[signature]) {
 		return true
 	}
 
@@ -263,6 +265,7 @@ func openLaboratory(ctx context.Context, settings *config.Config) (opened *labor
 		attempts:         1,
 		backgroundTables: settings.Background,
 		background:       map[string]bool{},
+		suspected:        map[string]bool{},
 	}
 
 	defer func() {
