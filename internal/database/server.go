@@ -216,20 +216,39 @@ func (s *Server) CheckWrites(ctx context.Context, backend uint32) (hasWritten, i
 	return hasWritten, isKnown
 }
 
-// IsDone runs a query on the workspace that answers whether the action has finished.
-func (s *Server) IsDone(ctx context.Context, query string) (bool, error) {
+// WaitDone runs a query on the workspace until it returns true, over one connection, since a fresh connection for
+// every check would soon use up the ports of a busy machine. onCheck is called before each check and can end the wait
+// early by returning true.
+func (s *Server) WaitDone(ctx context.Context, query string, interval time.Duration, onCheck func() bool) error {
 	connection, err := s.connectWorkspace(ctx)
 	if err != nil {
-		return false, err
+		return err
 	}
-	defer func() { _ = connection.Close(ctx) }()
+	defer func() { _ = connection.Close(context.WithoutCancel(ctx)) }()
 
-	var isDone bool
-	if err := connection.QueryRow(ctx, query).Scan(&isDone); err != nil {
-		return false, fmt.Errorf("ask whether the action is done: %w", err)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		if onCheck() {
+			return nil
+		}
+
+		var isDone bool
+		if err := connection.QueryRow(ctx, query).Scan(&isDone); err != nil {
+			return fmt.Errorf("ask whether the action is done: %w", err)
+		}
+
+		if isDone {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
 	}
-
-	return isDone, nil
 }
 
 // Close drops both copies and disconnects.

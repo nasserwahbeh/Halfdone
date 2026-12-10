@@ -490,29 +490,12 @@ func (l *laboratory) waitFinished(ctx context.Context, line *timeline.Timeline) 
 }
 
 func (l *laboratory) waitDone(ctx context.Context, line *timeline.Timeline) error {
-	ticker := time.NewTicker(donePollInterval)
-	defer ticker.Stop()
-
-	for {
-		if line.IsWaitingForThaw() {
-			return nil
-		}
-
-		isDone, err := l.server.IsDone(ctx, l.done)
-		if err != nil && ctx.Err() == nil {
-			return err
-		}
-
-		if isDone {
-			return nil
-		}
-
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("%w: %s did not become true in time", errNeverDone, l.done)
-		case <-ticker.C:
-		}
+	err := l.server.WaitDone(ctx, l.done, donePollInterval, line.IsWaitingForThaw)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%w: %s did not become true in time", errNeverDone, l.done)
 	}
+
+	return err
 }
 
 func (l *laboratory) captureState(ctx context.Context) (state.State, error) {
