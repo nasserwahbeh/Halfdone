@@ -278,7 +278,11 @@ func (l *laboratory) applyFault(
 
 		line.Thaw()
 
-		return l.restartProcess(ctx, processes, position), nil
+		if problem := l.restartProcess(ctx, processes, position); problem != nil {
+			return problem, nil
+		}
+
+		return l.restartExited(ctx, processes), nil
 	case config.Disconnect:
 		select {
 		case <-ctx.Done():
