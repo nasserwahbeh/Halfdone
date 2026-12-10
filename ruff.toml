@@ -1,0 +1,6 @@
+line-length = 120
+# Each example is its own small program, and imports its neighbours as first-party modules.
+src = ["examples/*"]
+
+[lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]

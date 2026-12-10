@@ -24,6 +24,17 @@ jobs:
         with:
           version: v2.15.0
 
+  lint-python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: pip install ruff==0.17.6
+      - run: ruff check
+      - run: ruff format --check
+
   test:
     strategy:
       fail-fast: false
