@@ -181,6 +181,11 @@ The research agent in [`agent.py`](examples/langgraph/agent.py) ran on 1.3.1, th
 `durability="sync"`. It recovered from 20 of 24 crashes and disconnects. The 4 others fell between a node's call and its
 saved result.
 
+On 1.3.1 it also reproduced two open issues with no test code. A crash right after a second `interrupt()` is answered
+turns a reviewer's "no" into "yes", in 3 of 3 runs
+([issue 10077](https://github.com/langchain-ai/langgraph/issues/10077)), and a finished `@task` runs again after a crash
+([issue 9964](https://github.com/langchain-ai/langgraph/issues/9964)).
+
 ## What it found in Mattermost
 
 Creating a team in Mattermost 12.1.1 takes 14 separate steps. After a crash at 12 of them the team is left without some of
@@ -198,20 +203,25 @@ Creating a dashboard in Grafana 13.4.0 commits the dashboard first and its defau
 between leaves a dashboard in the root folder that only server admins can open, and the retry is refused because it
 already exists. Reported as [issue 140113](https://github.com/grafana/grafana/issues/140113).
 
-## What it found in DBOS and Vercel Workflow
+## What it found in n8n, DBOS and Vercel Workflow
 
-DBOS and Vercel Workflow are durable workflow engines: they save a workflow's progress in PostgreSQL so that it can
-resume after a crash. The `disconnect` fault cuts a process off from the database right after a commit lands, so the
-step has happened and the engine never hears about it. In both engines, the step that claims queued work is not ready
-for that:
+n8n, DBOS and Vercel Workflow save a workflow's progress in PostgreSQL so that it can resume after a crash. The
+`disconnect` fault cuts a process off from the database right after a commit lands, so the step has happened and the
+engine never hears about it. In all three, the step that starts waiting or queued work is not ready for that:
 
+- In n8n 3.5.5, a Wait whose switch from `waiting` to `running` lost its reply stays `running` until n8n restarts, so
+  the nodes after the Wait never run. Reported as [issue 47151](https://github.com/n8n-io/n8n/issues/47151).
 - In DBOS 3.7.0, a workflow whose queue claim lost its reply stays `PENDING` until the process restarts. With a global
   concurrency limit of 1, it holds up the whole queue. Reported as
   [issue 1007](https://github.com/dbos-inc/dbos-transact-py/issues/1007).
 - In Vercel Workflow, on world-postgres 5.6.1 and 5.6.2, a job whose claim lost its reply stays locked, and its run waits
   up to 4 hours with the default settings. Reported as [issue 6037](https://github.com/vercel/workflow/issues/6037).
+  Vercel confirmed it and wrote a fix ([pull request 6038](https://github.com/vercel/workflow/pull/6038)), which passes
+  the same reproduction.
 
-Both reports include a short reproduction that does not need Halfdone.
+Each report includes a reproduction that does not need Halfdone. It also reproduced Hatchet's open
+[issue 5527](https://github.com/hatchet-dev/hatchet/issues/5527) on v0.124.3: after the engine is killed mid-handler, a
+finished task can run a second time.
 
 ## How it works
 
