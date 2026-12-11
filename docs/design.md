@@ -84,6 +84,12 @@ server where another process happened to commit, looks just like a write. Such a
 again looks like a write for that reason alone; the same poll claiming a job, which its command tag or PostgreSQL says
 wrote, is still a step.
 
+The same doubt applies during the action. A step of the first healthy run that only the counter showed is kept only as
+many times as the second healthy run took it: a read that ran while autovacuum or another client committed looks like a
+write once, but seldom twice in the same place, while a SELECT that calls a function that writes does it every time. A
+step dropped this way is suspected from then on, so the crash runs skip it too and their counts of each step stay in
+line with the targets.
+
 Work that ends after the answer is waited for with `done`, a query that returns true once the action has finished. A
 system that never gets there after a fault is stuck, even if every process came back up.
 
