@@ -216,8 +216,8 @@ engine never hears about it. In all three, the step that starts waiting or queue
   [issue 1007](https://github.com/dbos-inc/dbos-transact-py/issues/1007).
 - In Vercel Workflow, on world-postgres 5.6.1 and 5.6.2, a job whose claim lost its reply stays locked, and its run waits
   up to 4 hours with the default settings. Reported as [issue 6037](https://github.com/vercel/workflow/issues/6037).
-  Vercel confirmed it and wrote a fix ([pull request 6038](https://github.com/vercel/workflow/pull/6038)), which passes
-  the same reproduction.
+  Vercel confirmed it and merged a fix the next day
+  ([pull request 6038](https://github.com/vercel/workflow/pull/6038)), which passes the same reproduction.
 
 Each report includes a reproduction that does not need Halfdone. It also reproduced Hatchet's open
 [issue 5527](https://github.com/hatchet-dev/hatchet/issues/5527) on v0.124.3: after the engine is killed mid-handler, a
