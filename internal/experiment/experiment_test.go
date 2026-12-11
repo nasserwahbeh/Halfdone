@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/nasserwahbeh/halfdone/internal/config"
+	"github.com/nasserwahbeh/halfdone/internal/timeline"
 )
 
 const (
@@ -122,6 +123,42 @@ func TestConductRefusesActionsItCannotJudge(t *testing.T) {
 	}
 
 	assertCopiesDropped(t, serverURL)
+}
+
+func TestConductIgnoresAReadSeenWritingInOneHealthyRun(t *testing.T) {
+	serverURL := createSourceDatabase(t)
+	settings := loadScenario(t, serverURL, "reads after a stray commit")
+	settings.App.Env[strayServerVariable] = serverURL.JoinPath("postgres").String()
+	settings.App.Env[strayMarkerVariable] = filepath.Join(t.TempDir(), "stray")
+
+	if _, err := Conduct(t.Context(), settings, silentObserver{}); !errors.Is(err, errNothingPermanent) {
+		t.Errorf("got %v, want %v", err, errNothingPermanent)
+	}
+}
+
+func TestKeepRepeatedInferencesKeepsWhatTheSecondRunTookToo(t *testing.T) {
+	read := timeline.Moment{Kind: timeline.Database, Steps: []string{"select count(*) from accounts"}, Inferred: true}
+	charge := timeline.Moment{Kind: timeline.Database, Steps: []string{"select charge(1)"}, Inferred: true}
+	insert := timeline.Moment{Kind: timeline.Database, Steps: []string{"insert into payments default values"}}
+
+	lab := &laboratory{suspected: map[string]bool{}}
+	kept := lab.keepRepeatedInferences(
+		[]timeline.Moment{read, insert, charge, charge},
+		[]timeline.Moment{insert, charge},
+	)
+
+	got := make([]string, 0, len(kept))
+	for _, moment := range kept {
+		got = append(got, moment.Steps[0])
+	}
+
+	if want := []string{"insert into payments default values", "select charge(1)"}; !slices.Equal(got, want) {
+		t.Errorf("kept %q, want %q", got, want)
+	}
+
+	if !lab.suspected[read.Signature()] || lab.suspected[charge.Signature()] {
+		t.Errorf("suspected %v, want only the read", lab.suspected)
+	}
 }
 
 func TestConductKillsTheWholeProcessTree(t *testing.T) {

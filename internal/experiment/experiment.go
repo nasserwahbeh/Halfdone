@@ -95,6 +95,7 @@ func Conduct(ctx context.Context, settings *config.Config, observer Observer) (f
 
 	// The second run may have learned more of what the system does on its own than the first.
 	first.moments = slices.DeleteFunc(first.moments, lab.isBackground)
+	first.moments = lab.keepRepeatedInferences(first.moments, second.moments)
 
 	rules, err := lab.learnRules(first, second)
 	if err != nil {
@@ -211,6 +212,38 @@ func (l *laboratory) isBackground(moment timeline.Moment) bool {
 	}
 
 	return true
+}
+
+// keepRepeatedInferences leaves out the steps of the first healthy run that only the commit counter showed and that the
+// second healthy run did not take. The counter moves for any commit on the server, so a read that runs while something
+// else commits looks like a write once, but seldom twice in the same place, while a SELECT that calls a function that
+// writes does it every time. A step left out entirely is suspected from then on, so that the crash runs, which count
+// steps the same way, skip it too.
+func (l *laboratory) keepRepeatedInferences(first, second []timeline.Moment) []timeline.Moment {
+	repeats := map[string]int{}
+	for _, moment := range second {
+		repeats[moment.Signature()]++
+	}
+
+	seen := map[string]int{}
+	kept := make([]timeline.Moment, 0, len(first))
+
+	for _, moment := range first {
+		signature := moment.Signature()
+		seen[signature]++
+
+		if moment.Inferred && seen[signature] > repeats[signature] {
+			if repeats[signature] == 0 {
+				l.suspected[signature] = true
+			}
+
+			continue
+		}
+
+		kept = append(kept, moment)
+	}
+
+	return kept
 }
 
 func (l *laboratory) isIgnoredTable(table string) bool {
