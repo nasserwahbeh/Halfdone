@@ -18,6 +18,8 @@ import (
 const (
 	startCountVariable   = "HALFDONE_TEST_START_COUNT"
 	failingStartVariable = "HALFDONE_TEST_FAILING_START"
+	strayServerVariable  = "HALFDONE_TEST_STRAY_SERVER"
+	strayMarkerVariable  = "HALFDONE_TEST_STRAY_MARKER"
 	scenarioVariable     = "HALFDONE_TEST_SCENARIO"
 	databaseVariable     = "DATABASE_URL"
 	outsideVariable      = "OUTSIDE_URL"
@@ -136,6 +138,13 @@ var scenarios = map[string]func(ctx context.Context, pool *pgxpool.Pool) error{
 	"only reads": func(ctx context.Context, pool *pgxpool.Pool) error {
 		return executeAll(ctx, pool, "select count(*) from accounts")
 	},
+	"reads after a stray commit": func(ctx context.Context, pool *pgxpool.Pool) error {
+		if err := commitOnceElsewhere(ctx); err != nil {
+			return err
+		}
+
+		return executeAll(ctx, pool, "select count(*) from accounts")
+	},
 	"always fails": func(context.Context, *pgxpool.Pool) error {
 		return errAbandoned
 	},
@@ -178,6 +187,29 @@ func serveScenario(name string) {
 			}
 		},
 	)))
+}
+
+// commitOnceElsewhere commits on a connection of its own, past the proxy, the first time any run calls it, the way an
+// unrelated client or autovacuum can commit on the same server while the action reads.
+func commitOnceElsewhere(ctx context.Context) error {
+	marker := os.Getenv(strayMarkerVariable)
+	if _, err := os.Stat(marker); err == nil {
+		return nil
+	}
+
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		return err
+	}
+
+	connection, err := pgx.Connect(ctx, os.Getenv(strayServerVariable))
+	if err != nil {
+		return err
+	}
+	defer connection.Close(ctx)
+
+	_, err = connection.Exec(ctx, "select pg_current_xact_id()")
+
+	return err
 }
 
 // refuseCountedStart counts the app's starts in a file and exits on the one HALFDONE_TEST_FAILING_START names, like an
